@@ -7,17 +7,21 @@
 //! states 5, 6 and 10, the crypt block that tests the area's UsedCrypt
 //! variable for 0) and keeps what other mods added. Old dialogue transitions
 //! remain under the inverse campaign flag; new routes follow Item
-//! Randomiser's d/hlskull.d. Its own earlier patch is recognised (a recovery
-//! trailer in the dialogue, its own guarded blocks in the scripts) and
-//! replaced. All functions operate on bytes supplied by the caller. CIR makes
-//! the Flail of Ages change itself when it is installed
-//! (lib/campaign_patches.tpa).
+//! Randomiser's d/hlskull.d. Its own earlier patch is recognised and
+//! replaced: by a recovery trailer that gives the dialogue's original bytes,
+//! and by its meaning, the replies and blocks that test the campaign flag,
+//! where another mod rewrote the files since. All functions operate on bytes
+//! supplied by the caller. CIR makes the Flail of Ages change itself when it
+//! is installed (lib/campaign_patches.tpa).
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::game_text::{string, table, GameText};
 use crate::py::{ascii_bytes, is_line_start, put_u32, replace_bytes, rfind_bytes, u32_le};
 use crate::quest_rewards::global_guard;
-use crate::script_text::{block_actions, block_parts, block_triggers, naming, script_blocks, Trigger};
+use crate::script_text::{
+    block_actions, block_parts, block_triggers, calls, integer_argument, naming, script_blocks, string_argument, Call,
+    Trigger,
+};
 use crate::translations::Line;
 use std::collections::{BTreeMap, HashMap};
 
@@ -278,13 +282,135 @@ fn recover_dialogue(data: &[u8]) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// The dialogue without this option's own verified patch; any other bytes
-/// are the original.
+/// The calls of a reply's trigger text that test the campaign flag; `None`
+/// if it cannot be read (`_flag_tests`).
+fn flag_tests(text: &[u8]) -> Option<Vec<Call>> {
+    let found = calls(text)?;
+    let flag = KANGAXX_GLOBAL.as_bytes();
+    let upper = |value: Option<&[u8]>| value.unwrap_or(b"").to_ascii_uppercase();
+    Some(
+        found
+            .into_iter()
+            .filter(|call| {
+                let name = call.name.to_ascii_lowercase();
+                (name == b"global" || name == b"!global")
+                    && call.args.len() == 3
+                    && upper(string_argument(text, call, 0)) == flag
+                    && upper(string_argument(text, call, 1)) == b"GLOBAL"
+                    && integer_argument(text, call, 2, None) == Some(1)
+            })
+            .collect(),
+    )
+}
+
+/// The state of this dialogue a reply leads to, or `None` (`_internal_target`).
+fn internal_target(dlg: &Dialogue, row: &[u8]) -> Option<u32> {
+    let name = &row[20..28];
+    let end = name.iter().rposition(|&byte| byte != 0).map_or(0, |at| at + 1);
+    if u32_le(row, 0) & 8 != 0 || name[..end].to_ascii_uppercase() != dlg.name {
+        return None;
+    }
+    Some(u32_le(row, 28))
+}
+
+/// The dialogue under this option's own patch, found by its meaning; `None`
+/// when no reply tests the flag (`_strip_dialogue`).
+///
+/// Another mod that rewrites the patched dialogue keeps its replies but not
+/// the recovery trailer. A reply that tests the campaign flag set is this
+/// option's and goes; one that tests it clear is the original reply and
+/// loses that test. The key states the removed replies led to go as well
+/// where they end the dialogue and no other reply leads there; else they
+/// stay, unreachable.
+fn strip_dialogue(data: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut dlg = match Dialogue::new(data, "HLSKULL") {
+        Ok(dlg) => dlg,
+        Err(error) if matches!(error.kind, ErrorKind::Profile | ErrorKind::GameText) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (mut found, mut keys, mut rows) = (false, std::collections::BTreeSet::new(), Vec::new());
+    for index in 0..dlg.states.len() {
+        let (first, count) = (u32_le(&dlg.states[index], 4) as usize, u32_le(&dlg.states[index], 8) as usize);
+        if first + count > dlg.transitions.len() {
+            return Ok(None);
+        }
+        let mut kept = Vec::new();
+        for transition in dlg.transitions[first..first + count].to_vec() {
+            let flags = u32_le(&transition, 0);
+            let trigger = u32_le(&transition, 12) as usize;
+            let text = if flags & 2 != 0 && trigger < dlg.triggers.len() { dlg.triggers[trigger].clone() } else { Vec::new() };
+            let tests = if text.is_empty() { None } else { flag_tests(&text) };
+            let Some(tests) = tests.filter(|tests| !tests.is_empty()) else {
+                kept.push(transition);
+                continue;
+            };
+            found = true;
+            if tests.iter().any(|call| call.name.eq_ignore_ascii_case(b"global")) {
+                if let Some(target) = internal_target(&dlg, &transition) {
+                    keys.insert(target);
+                }
+                continue;
+            }
+            let (mut rest, mut at) = (Vec::new(), 0);
+            for call in &tests {
+                rest.extend_from_slice(&text[at..call.start]);
+                at = call.end;
+                while at < text.len() && matches!(text[at], b' ' | b'\t') {
+                    at += 1;
+                }
+                if text[at..].starts_with(b"\r\n") {
+                    at += 2;
+                } else if text[at..].starts_with(b"\n") {
+                    at += 1;
+                }
+            }
+            rest.extend_from_slice(&text[at..]);
+            let mut row = transition;
+            if rest.iter().any(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) {
+                dlg.triggers.push(rest);
+                put_u32(&mut row, 12, dlg.triggers.len() as u32 - 1);
+            } else {
+                put_u32(&mut row, 0, flags & !2);
+                put_u32(&mut row, 12, 0);
+            }
+            kept.push(row);
+        }
+        rows.push(kept);
+    }
+    if !found {
+        return Ok(None);
+    }
+    for &key in keys.iter().rev() {
+        let key = key as usize;
+        let leads_there = rows[..key.min(rows.len())]
+            .iter()
+            .flatten()
+            .any(|row| internal_target(&dlg, row).unwrap_or(0) as usize >= key);
+        if key + 7 == rows.len() && !leads_there {
+            rows.truncate(key);
+            dlg.states.truncate(key);
+        }
+    }
+    dlg.transitions = Vec::new();
+    for (state, kept) in dlg.states.iter_mut().zip(rows) {
+        put_u32(state, 4, dlg.transitions.len() as u32);
+        put_u32(state, 8, kept.len() as u32);
+        dlg.transitions.extend(kept);
+    }
+    Ok(Some(dlg.render()))
+}
+
+/// The dialogue without this option's own earlier patch; any other bytes are
+/// the original.
+///
+/// The recovery trailer gives the original bytes; where another mod rewrote
+/// the patched dialogue since, the patch is found by its meaning.
 pub fn original_dialogue(name: &str, data: &[u8]) -> Result<Vec<u8>> {
     if name != "hlskull.dlg" {
         return Err(Error::profile("Unsupported original-option dialogue"));
     }
-    Ok(recover_dialogue(data)?.unwrap_or_else(|| data.to_vec()))
+    let original = recover_dialogue(data)?.unwrap_or_else(|| data.to_vec());
+    Ok(strip_dialogue(&original)?.unwrap_or(original))
 }
 
 /// An editable DLG V1.0 (the reference's `_Dialogue`): new rows and strings
@@ -828,47 +954,39 @@ fn crypt_patch(data: &[u8], area: &str, refs: &BTreeMap<i64, i64>) -> Result<Vec
     Ok(out)
 }
 
-/// The script under this option's own patch, or `None` when `data` carries
-/// no such patch (`_recover_crypt`).
+/// The script under this option's own patch, found by its meaning; `None`
+/// when no block tests the flag (`_recover_crypt`).
 ///
-/// The patch is three blocks in a row: the sealed and the opened crypt under
-/// the campaign flag, then the original block under its negation. It counts
-/// as its own only when patching the recovered script again gives `data`.
-fn recover_crypt(data: &[u8], area: &str) -> Result<Option<Vec<u8>>> {
+/// The patch puts the sealed and the opened crypt under the campaign flag
+/// and the original block under its negation. Blocks that test the flag set
+/// go, a block that tests it clear loses that test, wherever other mods moved
+/// or changed them.
+fn recover_crypt(data: &[u8]) -> Result<Option<Vec<u8>>> {
     let recovered = (|| -> Result<Option<Vec<u8>>> {
         let script = script_blocks(data)?;
         let nl = script.newline;
-        let parts = script.blocks.iter().map(|block| block_parts(block, nl)).collect::<Result<Vec<_>>>()?;
-        let triggers =
-            parts.iter().map(|(_, conditions, _)| block_triggers(conditions, nl)).collect::<Result<Vec<_>>>()?;
-        let excluded: Vec<usize> = (0..triggers.len()).filter(|&index| guarded(&triggers[index], false)).collect();
-        if excluded.len() != 1 || excluded[0] < 2 {
+        let (mut found, mut kept) = (false, Vec::new());
+        for block in &script.blocks {
+            let (head, mut conditions, response) = block_parts(block, nl)?;
+            let triggers = block_triggers(&conditions, nl)?;
+            if guarded(&triggers, true) {
+                found = true;
+            } else if guarded(&triggers, false) {
+                found = true;
+                for trigger in triggers.iter().rev() {
+                    if guarded(std::slice::from_ref(trigger), false) {
+                        conditions.drain(trigger.start..trigger.end);
+                    }
+                }
+                kept.push([head.as_slice(), b"CO", nl, &conditions, b"CO", nl, &response].concat());
+            } else {
+                kept.push(block.clone());
+            }
+        }
+        if !found {
             return Ok(None);
         }
-        let index = excluded[0];
-        if !(index - 2..index).all(|at| guarded(&triggers[at], true)) {
-            return Ok(None);
-        }
-        let mut refs = BTreeMap::new();
-        for (at, key) in [(index - 2, 1500), (index - 1, 1501)] {
-            let shown = block_actions(&parts[at].2, nl)?.into_iter().find(|action| action.opcode == DISPLAY_STRING_HEAD);
-            let Some(action) = shown else { return Ok(None) };
-            refs.insert(key, action.integer);
-        }
-        let excluded_guard = global_guard(KANGAXX_GLOBAL, false, nl)?;
-        let mut original = script.prefix.clone();
-        for block in &script.blocks[..index - 2] {
-            original.extend_from_slice(block);
-        }
-        original.extend(replace_bytes(&script.blocks[index], &excluded_guard, b"", Some(1)));
-        for block in &script.blocks[index + 1..] {
-            original.extend_from_slice(block);
-        }
-        original.extend_from_slice(&script.suffix);
-        if crypt_patch(&original, area, &refs)? != data {
-            return Ok(None);
-        }
-        Ok(Some(original))
+        Ok(Some([script.prefix.clone(), kept.concat(), script.suffix.clone()].concat()))
     })();
     match recovered {
         Err(error) if error.kind == ErrorKind::Profile => Ok(None),
@@ -876,11 +994,11 @@ fn recover_crypt(data: &[u8], area: &str) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// The crypt script without this option's own verified patch; any other
-/// bytes are the original.
+/// The crypt script without this option's own earlier patch; any other bytes
+/// are the original.
 pub fn original_crypt(name: &str, data: &[u8]) -> Result<Vec<u8>> {
-    let area = crypt_area(name)?;
-    Ok(recover_crypt(data, area)?.unwrap_or_else(|| data.to_vec()))
+    crypt_area(name)?;
+    Ok(recover_crypt(data)?.unwrap_or_else(|| data.to_vec()))
 }
 
 /// Patch a crypt script, or the script under this option's own earlier

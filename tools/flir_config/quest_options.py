@@ -6,9 +6,10 @@ places it changes by their meaning (the conversation's states 5, 6 and 10, the
 crypt block that tests the area's UsedCrypt variable for 0) and keeps what
 other mods added. Old dialogue transitions remain under the inverse campaign
 flag; new routes follow Item Randomiser's d/hlskull.d. Its own earlier patch
-is recognised (a recovery trailer in the dialogue, its own guarded blocks in
-the scripts) and replaced. All functions operate on bytes supplied by the
-caller. CIR makes the Flail of Ages change itself when it is installed
+is recognised and replaced: by a recovery trailer that gives the dialogue's
+original bytes, and by its meaning, the replies and blocks that test the
+campaign flag, where another mod rewrote the files since. All functions
+operate on bytes supplied by the caller. CIR makes the Flail of Ages change itself when it is installed
 (lib/campaign_patches.tpa).
 """
 from __future__ import annotations
@@ -21,7 +22,8 @@ import struct
 from .profiles import ProfileError
 from .quest_rewards import _global_guard
 from .game_text import GameText, GameTextError, _string, _table
-from .script_text import block_actions, block_parts, block_triggers, naming, script_blocks
+from .script_text import (block_actions, block_parts, block_triggers, calls, integer_argument, naming,
+                          script_blocks, string_argument)
 
 ROOT = Path(__file__).resolve().parents[2]
 KANGAXX_GLOBAL = "FLPR_KANGAXX"
@@ -140,12 +142,99 @@ def _recover_dialogue(data: bytes) -> bytes | None:
     return original
 
 
+_LINE_REST = re.compile(rb"[ \t]*(?:\r\n|\n)?")
+
+
+def _flag_tests(text: bytes) -> list | None:
+    """The calls of a reply's trigger text that test the campaign flag; None if it cannot be read."""
+    found = calls(text)
+    if found is None:
+        return None
+    return [call for call in found
+            if call.name.lower() in (b"global", b"!global") and len(call.args) == 3
+            and (string_argument(text, call, 0) or b"").upper() == KANGAXX_GLOBAL.encode()
+            and (string_argument(text, call, 1) or b"").upper() == b"GLOBAL"
+            and integer_argument(text, call, 2) == 1]
+
+
+def _internal_target(dlg: "_Dialogue", row: bytes) -> int | None:
+    """The state of this dialogue a reply leads to, or None."""
+    if struct.unpack_from("<I", row, 0)[0] & 8 or bytes(row[20:28]).rstrip(b"\0").upper() != dlg.name:
+        return None
+    return struct.unpack_from("<I", row, 28)[0]
+
+
+def _strip_dialogue(data: bytes) -> bytes | None:
+    """The dialogue under this option's own patch, found by its meaning; None when no reply tests the flag.
+
+    Another mod that rewrites the patched dialogue keeps its replies but not
+    the recovery trailer. A reply that tests the campaign flag set is this
+    option's and goes; one that tests it clear is the original reply and loses
+    that test. The key states the removed replies led to go as well where they
+    end the dialogue and no other reply leads there; else they stay, unreachable.
+    """
+    try:
+        dlg = _Dialogue(data, "HLSKULL")
+    except (GameTextError, ProfileError):
+        return None
+    found, keys, rows = False, set(), []
+    for state in dlg.states:
+        first, count = struct.unpack_from("<II", state, 4)
+        if first + count > len(dlg.transitions):
+            return None
+        kept = []
+        for transition in dlg.transitions[first:first + count]:
+            flags, _reply, _journal, trigger = struct.unpack_from("<4I", transition)
+            text = dlg.triggers[trigger] if flags & 2 and trigger < len(dlg.triggers) else b""
+            tests = _flag_tests(text) if text else None
+            if not tests:
+                kept.append(transition)
+                continue
+            found = True
+            if any(call.name.lower() == b"global" for call in tests):
+                target = _internal_target(dlg, transition)
+                if target is not None:
+                    keys.add(target)
+                continue
+            rest, at = b"", 0
+            for call in tests:
+                rest += text[at:call.start]
+                at = _LINE_REST.match(text, call.end).end()
+            rest += text[at:]
+            row = bytearray(transition)
+            if rest.strip(b" \t\r\n"):
+                dlg.triggers.append(rest)
+                struct.pack_into("<I", row, 12, len(dlg.triggers) - 1)
+            else:
+                struct.pack_into("<I", row, 0, flags & ~2)
+                struct.pack_into("<I", row, 12, 0)
+            kept.append(row)
+        rows.append(kept)
+    if not found:
+        return None
+    for key in sorted(keys, reverse=True):
+        if key + 7 == len(rows) and not any((_internal_target(dlg, row) or 0) >= key
+                                            for kept in rows[:key] for row in kept):
+            del rows[key:], dlg.states[key:]
+    dlg.transitions = []
+    for state, kept in zip(dlg.states, rows):
+        struct.pack_into("<II", state, 4, len(dlg.transitions), len(kept))
+        dlg.transitions.extend(kept)
+    return dlg.render()
+
+
 def original_dialogue(name: str, data: bytes) -> bytes:
-    """The dialogue without this option's own verified patch; any other bytes are the original."""
+    """The dialogue without this option's own earlier patch; any other bytes are the original.
+
+    The recovery trailer gives the original bytes; where another mod rewrote
+    the patched dialogue since, the patch is found by its meaning.
+    """
     if name != "hlskull.dlg":
         raise ProfileError("Unsupported original-option dialogue")
     recovered = _recover_dialogue(data)
-    return data if recovered is None else recovered
+    original = data if recovered is None else recovered
+    stripped = _strip_dialogue(original)
+    return original if stripped is None else stripped
 
 
 class _Dialogue:
@@ -399,45 +488,40 @@ def _crypt_patch(data: bytes, area: str, refs: dict[int, int]) -> bytes:
             + b"".join(script.blocks[index + 1:]) + script.suffix)
 
 
-def _recover_crypt(data: bytes, area: str) -> bytes | None:
-    """The script under this option's own patch, or None when <data> carries no such patch.
+def _recover_crypt(data: bytes) -> bytes | None:
+    """The script under this option's own patch, found by its meaning; None when no block tests the flag.
 
-    The patch is three blocks in a row: the sealed and the opened crypt under
-    the campaign flag, then the original block under its negation. It counts
-    as its own only when patching the recovered script again gives <data>.
+    The patch puts the sealed and the opened crypt under the campaign flag and
+    the original block under its negation. Blocks that test the flag set go,
+    a block that tests it clear loses that test, wherever other mods moved or
+    changed them.
     """
     try:
         script = script_blocks(data)
         nl = script.newline
-        parts = [block_parts(block, nl) for block in script.blocks]
-        triggers = [block_triggers(conditions, nl) for _, conditions, _ in parts]
-        excluded = [index for index, found in enumerate(triggers) if _guarded(found, False)]
-        if len(excluded) != 1 or excluded[0] < 2:
-            return None
-        index = excluded[0]
-        if not all(_guarded(triggers[at], True) for at in (index - 2, index - 1)):
-            return None
-        refs = {}
-        for at, key in ((index - 2, 1500), (index - 1, 1501)):
-            shown = [action.integer for action in block_actions(parts[at][2], nl)
-                     if action.opcode == _DISPLAY_STRING_HEAD]
-            if not shown:
-                return None
-            refs[key] = shown[0]
-        excluded_guard = _global_guard(KANGAXX_GLOBAL, False, nl)
-        original = (script.prefix + b"".join(script.blocks[:index - 2])
-                    + script.blocks[index].replace(excluded_guard, b"", 1)
-                    + b"".join(script.blocks[index + 1:]) + script.suffix)
-        if _crypt_patch(original, area, refs) != data:
-            return None
+        found, kept = False, []
+        for block in script.blocks:
+            head, conditions, response = block_parts(block, nl)
+            triggers = block_triggers(conditions, nl)
+            if _guarded(triggers, True):
+                found = True
+            elif _guarded(triggers, False):
+                found = True
+                for trigger in reversed(triggers):
+                    if _guarded([trigger], False):
+                        conditions = conditions[:trigger.start] + conditions[trigger.end:]
+                kept.append(head + b"CO" + nl + conditions + b"CO" + nl + response)
+            else:
+                kept.append(block)
     except ProfileError:
         return None
-    return original
+    return script.prefix + b"".join(kept) + script.suffix if found else None
 
 
 def original_crypt(name: str, data: bytes) -> bytes:
-    """The crypt script without this option's own verified patch; any other bytes are the original."""
-    recovered = _recover_crypt(data, _crypt_area(name))
+    """The crypt script without this option's own earlier patch; any other bytes are the original."""
+    _crypt_area(name)
+    recovered = _recover_crypt(data)
     return data if recovered is None else recovered
 
 

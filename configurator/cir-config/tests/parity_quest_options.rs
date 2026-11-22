@@ -451,9 +451,137 @@ mod synthetic_resources {
                     .filter(|row| row.flags & 2 != 0)
                     .map(|row| new.transition_triggers[row.trigger as usize].as_slice())
                     .collect();
-                assert!(guards.contains(&b"Global(\"FLPR_KANGAXX\",\"GLOBAL\",1)\r\n".as_slice()), "{offset} {state}");
+                assert_eq!(
+                    guards,
+                    [b"!Global(\"FLPR_KANGAXX\",\"GLOBAL\",1)\r\n".as_slice(), b"Global(\"FLPR_KANGAXX\",\"GLOBAL\",1)\r\n"],
+                    "{offset} {state}"
+                );
             }
+            assert_eq!(new.states.len(), 23, "{offset}");
             assert_eq!(patch_hlskull(&data, &refs()).unwrap(), data, "{offset}");
+        }
+    }
+
+    /// `mod_rewrite(data, interjection)`: `data` as another mod writes it back
+    /// after its own changes, as WeiDU's EXTEND_BOTTOM, ADD_TRANS_TRIGGER and
+    /// ADD_TRANS_ACTION do: the same replies in new tables, without the
+    /// recovery trailer.
+    fn mod_rewrite(data: &[u8], interjection: bool) -> Vec<u8> {
+        let mut dlg = Dialogue::new(data, "HLSKULL").unwrap();
+        let rows = |dlg: &Dialogue, state: usize| {
+            let first = u32_at(&dlg.states[state], 4) as usize;
+            first..first + u32_at(&dlg.states[state], 8) as usize
+        };
+        if interjection {
+            let exit = vec![dlg.transition(None, None, "", "SetGlobal(\"ModVar\",\"GLOBAL\",1)", None).unwrap()];
+            let added = dlg.state(9999, exit) as u32;
+            let mut new = dlg.transitions[rows(&dlg, 5)].to_vec();
+            new.push(dlg.transition(Some(added), Some(777), "False()", "", None).unwrap());
+            let (at, length) = (dlg.transitions.len() as u32, new.len() as u32);
+            put_u32(&mut dlg.states[5], 4, at);
+            put_u32(&mut dlg.states[5], 8, length);
+            dlg.transitions.extend(new);
+        }
+        for index in rows(&dlg, 6) {
+            let (flags, trigger) = (u32_at(&dlg.transitions[index], 0), u32_at(&dlg.transitions[index], 12) as usize);
+            let prior = if flags & 2 != 0 { dlg.triggers[trigger].clone() } else { Vec::new() };
+            dlg.triggers.push([prior.as_slice(), b"Global(\"ModGate\",\"GLOBAL\",0)\r\n"].concat());
+            let last = dlg.triggers.len() as u32 - 1;
+            put_u32(&mut dlg.transitions[index], 0, flags | 2);
+            put_u32(&mut dlg.transitions[index], 12, last);
+        }
+        for index in rows(&dlg, 10) {
+            let (flags, action) = (u32_at(&dlg.transitions[index], 0), u32_at(&dlg.transitions[index], 16) as usize);
+            let prior = if flags & 4 != 0 { dlg.actions[action].clone() } else { Vec::new() };
+            dlg.actions.push([b"SetGlobal(\"ModVar\",\"GLOBAL\",2)\r\n" as &[u8], &prior].concat());
+            let last = dlg.actions.len() as u32 - 1;
+            put_u32(&mut dlg.transitions[index], 0, flags | 4);
+            put_u32(&mut dlg.transitions[index], 16, last);
+        }
+        dlg.render()
+    }
+
+    /// Another mod rewrote the patched dialogue, which drops the recovery
+    /// trailer, and changed it: Apply branches each reply once again, keeps
+    /// the mod's changes and leads to new key states. The BG2:EE lab of
+    /// 2026-11-23 had the old patch under the new one; the parity cases
+    /// cover that input.
+    #[test]
+    fn a_rewritten_own_patch_is_replaced_once() {
+        let resources = setup();
+        let guard: &[u8] = b"Global(\"FLPR_KANGAXX\",\"GLOBAL\",1)\r\n";
+        let gate: &[u8] = b"Global(\"ModGate\",\"GLOBAL\",0)\r\n";
+        let moved: BTreeMap<i64, i64> = (0..22).map(|index| (index, 2000 + index)).collect();
+        let patched = patch_hlskull(&resources["hlskull.dlg"], &refs()).unwrap();
+        for (interjection, keys) in [(true, 24usize), (false, 16)] {
+            let modded = mod_rewrite(&patched, interjection);
+            let data = patch_hlskull(&modded, &moved).unwrap();
+            let new = parse_dialogue(&data);
+            assert_eq!(new.states.len(), keys + 7, "{interjection}");
+            for (state, prior) in [(5, b"" as &[u8]), (6, gate), (10, b"")] {
+                let replies = new.outgoing(state);
+                let (excluded, selected) = (&replies[0], &replies[1]);
+                assert_eq!(trigger_of(&new, excluded.trigger), [prior, b"!", guard].concat(), "{interjection} {state}");
+                assert_eq!(trigger_of(&new, selected.trigger), [prior, guard].concat(), "{interjection} {state}");
+                let flagged = replies
+                    .iter()
+                    .filter(|row| row.flags & 2 != 0 && contains(trigger_of(&new, row.trigger), guard))
+                    .count();
+                assert_eq!(flagged, 2, "{interjection} {state}");
+                if state == 10 {
+                    assert_eq!(selected.journal as i64, moved[&20]);
+                    for row in replies.iter() {
+                        assert!(new.actions[row.action as usize].starts_with(b"SetGlobal(\"ModVar\",\"GLOBAL\",2)\r\n"));
+                    }
+                } else {
+                    assert_eq!(selected.next_state as usize, keys, "{interjection} {state}");
+                }
+            }
+            let rest: Vec<(u32, u32)> = new.outgoing(5)[2..].iter().map(|row| (row.reply, row.next_state)).collect();
+            let mut expected = vec![(0xFFFF_FFFF, 8)];
+            if interjection {
+                expected.push((777, 23));
+            }
+            assert_eq!(rest, expected);
+            let texts: Vec<i64> = new.outgoing(keys).iter().map(|row| row.reply as i64).collect();
+            assert_eq!(texts, [moved[&1], moved[&2], 56194]);
+            assert_eq!(patch_hlskull(&data, &moved).unwrap(), data);
+            let original = original_dialogue("hlskull.dlg", &data).unwrap();
+            assert_eq!(original_dialogue("hlskull.dlg", &modded).unwrap(), original);
+            let old = parse_dialogue(&original);
+            assert!(!old
+                .transitions
+                .iter()
+                .any(|row| row.flags & 2 != 0 && contains(trigger_of(&old, row.trigger), b"FLPR_KANGAXX")));
+        }
+    }
+
+    /// Another mod compiled the patched crypt script again, with its own
+    /// object format and a block of its own: Apply finds its blocks by their
+    /// meaning and writes them once.
+    #[test]
+    fn a_rewritten_own_crypt_patch_is_replaced_once() {
+        let resources = setup();
+        let empty = "0 0 0 0 0 0 0 0 0 0 0 0 \"\"OB\n";
+        let mod_block = format!(
+            "CR\nCO\nTR\n16399 0 0 0 0 \"GLOBALModVar\" \"\" OB\n{empty}TR\nCO\nRS\nRE\n100AC\n30OB\n{empty}OB\n{empty}OB\n{empty}1 0 0 0 0\"GLOBALModVar\" \"\" AC\nRE\nRS\nCR\n"
+        )
+        .into_bytes();
+        for name in ["crypt526.bcs", "crypt202.bcs"] {
+            let original = &resources[name];
+            let patched = patch_crypt(name, original, &BTreeMap::from([(1500, 100), (1501, 101)])).unwrap();
+            let modded = replace(
+                &patched,
+                b"\"GLOBALFLPR_KANGAXX\" \"\" OB\n0 0 0 0 0 0 0 0 0 0 0 0 \"\"OB",
+                b"\"GLOBALFLPR_KANGAXX\" \"\" OB\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 \"\"OB",
+                None,
+            );
+            assert_eq!(count(&modded, b"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 \"\"OB"), 3, "{name}");
+            let modded = [&modded[..modded.len() - 3], &mod_block, &modded[modded.len() - 3..]].concat();
+            let expected = [&original[..original.len() - 3], &mod_block, b"SC\n"].concat();
+            assert_eq!(original_crypt(name, &modded).unwrap(), expected, "{name}");
+            let refs = BTreeMap::from([(1500, 7), (1501, 8)]);
+            assert_eq!(patch_crypt(name, &modded, &refs).unwrap(), patch_crypt(name, &expected, &refs).unwrap(), "{name}");
         }
     }
 

@@ -260,9 +260,110 @@ class OriginalQuestOptionTests(unittest.TestCase):
                 data = options.patch_hlskull(bytes(changed), self.refs)
                 new = parse_dialogue(data)
                 for state in (5, 6, 10):
-                    self.assertIn(b'Global("FLPR_KANGAXX","GLOBAL",1)\r\n',
-                                  [new["transition_triggers"][row[3]] for row in outgoing(new, state) if row[0] & 2])
+                    guards = [new["transition_triggers"][row[3]] for row in outgoing(new, state) if row[0] & 2]
+                    self.assertEqual(guards, [b'!Global("FLPR_KANGAXX","GLOBAL",1)\r\n',
+                                              b'Global("FLPR_KANGAXX","GLOBAL",1)\r\n'])
+                self.assertEqual(len(new["states"]), 23)
                 self.assertEqual(options.patch_hlskull(data, self.refs), data)
+
+    @staticmethod
+    def mod_rewrite(data, interjection=True):
+        """<data> as another mod writes it back after its own changes, as
+        WeiDU's EXTEND_BOTTOM, ADD_TRANS_TRIGGER and ADD_TRANS_ACTION do: the
+        same replies in new tables, without the recovery trailer."""
+        dlg = options._Dialogue(data, "HLSKULL")
+
+        def rows(state):
+            first, count = struct.unpack_from("<II", dlg.states[state], 4)
+            return dlg.transitions[first:first + count]
+
+        if interjection:
+            added = dlg.state(9999, [dlg.transition(None, action='SetGlobal("ModVar","GLOBAL",1)')])
+            new = rows(5) + [dlg.transition(added, reply=777, trigger="False()")]
+            struct.pack_into("<II", dlg.states[5], 4, len(dlg.transitions), len(new))
+            dlg.transitions.extend(new)
+        for row in rows(6):
+            flags, trigger = struct.unpack_from("<I", row, 0)[0], struct.unpack_from("<I", row, 12)[0]
+            dlg.triggers.append((dlg.triggers[trigger] if flags & 2 else b"") + b'Global("ModGate","GLOBAL",0)\r\n')
+            struct.pack_into("<I", row, 0, flags | 2)
+            struct.pack_into("<I", row, 12, len(dlg.triggers) - 1)
+        for row in rows(10):
+            flags, action = struct.unpack_from("<I", row, 0)[0], struct.unpack_from("<I", row, 16)[0]
+            dlg.actions.append(b'SetGlobal("ModVar","GLOBAL",2)\r\n' + (dlg.actions[action] if flags & 4 else b""))
+            struct.pack_into("<I", row, 0, flags | 4)
+            struct.pack_into("<I", row, 16, len(dlg.actions) - 1)
+        return dlg.render()
+
+    def test_a_rewritten_own_patch_is_replaced_once(self):
+        """Another mod rewrote the patched dialogue, which drops the recovery
+        trailer, and changed it: Apply branches each reply once again, keeps
+        the mod's changes and leads to new key states. The BG2:EE lab of
+        2026-11-23 had the old patch under the new one."""
+        guard = b'Global("FLPR_KANGAXX","GLOBAL",1)\r\n'
+        gate = b'Global("ModGate","GLOBAL",0)\r\n'
+        refs = dict(enumerate(range(2000, 2022)))
+        patched = options.patch_hlskull(self.resources["hlskull.dlg"], self.refs)
+        for interjection, keys in ((True, 24), (False, 16)):
+            with self.subTest(interjection=interjection):
+                modded = self.mod_rewrite(patched, interjection)
+                data = options.patch_hlskull(modded, refs)
+                new = parse_dialogue(data)
+                triggers = new["transition_triggers"]
+                # Key states that end the dialogue go; before the mod's state
+                # they stay, unreachable.
+                self.assertEqual(len(new["states"]), keys + 7)
+                for state, prior in ((5, b""), (6, gate), (10, b"")):
+                    replies = outgoing(new, state)
+                    excluded, selected = replies[:2]
+                    self.assertEqual(triggers[excluded[3]], prior + b"!" + guard)
+                    self.assertEqual(triggers[selected[3]], prior + guard)
+                    self.assertEqual([row for row in replies if row[0] & 2 and guard in triggers[row[3]]],
+                                     [excluded, selected])
+                    if state in (5, 6):
+                        self.assertEqual(selected[6], keys)
+                    else:
+                        self.assertEqual(selected[2], refs[20])
+                        for row in replies:
+                            self.assertEqual(new["actions"][row[4]][:32], b'SetGlobal("ModVar","GLOBAL",2)\r\n')
+                self.assertEqual([(row[1], row[6]) for row in outgoing(new, 5)[2:]],
+                                 [(0xFFFFFFFF, 8)] + ([(777, 23)] if interjection else []))
+                self.assertEqual([row[1] for row in outgoing(new, keys)], [refs[1], refs[2], 56194])
+                self.assertEqual(options.patch_hlskull(data, refs), data)
+                original = options.original_dialogue("hlskull.dlg", data)
+                self.assertEqual(options.original_dialogue("hlskull.dlg", modded), original)
+                old = parse_dialogue(original)
+                self.assertEqual([row for row in old["transitions"]
+                                  if row[0] & 2 and b"FLPR_KANGAXX" in old["transition_triggers"][row[3]]], [])
+                # The patch of the previous version left the old patch under
+                # the new one; Apply takes that apart too.
+                self.assertEqual(options.patch_hlskull(options._patch_hlskull(modded, refs), refs), data)
+                journal = (b'function buildQuestsTable()\r\n\tcreateQuest ( 74458 )\r\n'
+                           b'\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\nend\r\n')
+                self.assertIn(b'createEntry    ( 74458, -1, 2020, {}, nil )',
+                              options.patch_kangaxx_journal(journal, data))
+
+    def test_a_rewritten_own_crypt_patch_is_replaced_once(self):
+        """Another mod compiled the patched crypt script again, with its own
+        object format and a block of its own: Apply finds its blocks by their
+        meaning and writes them once."""
+        mod_block = (b'CR\nCO\nTR\n16399 0 0 0 0 "GLOBALModVar" "" OB\n0 0 0 0 0 0 0 0 0 0 0 0 ""OB\nTR\nCO\n'
+                     b'RS\nRE\n100AC\n30OB\n0 0 0 0 0 0 0 0 0 0 0 0 ""OB\nOB\n0 0 0 0 0 0 0 0 0 0 0 0 ""OB\n'
+                     b'OB\n0 0 0 0 0 0 0 0 0 0 0 0 ""OB\n1 0 0 0 0"GLOBALModVar" "" AC\nRE\nRS\nCR\n')
+        for name in ("crypt526.bcs", "crypt202.bcs"):
+            with self.subTest(name):
+                original = self.resources[name]
+                patched = options.patch_crypt(name, original, {1500: 100, 1501: 101})
+                modded = patched.replace(b'"GLOBALFLPR_KANGAXX" "" OB\n0 0 0 0 0 0 0 0 0 0 0 0 ""OB',
+                                         b'"GLOBALFLPR_KANGAXX" "" OB\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ""OB')
+                self.assertEqual(modded.count(b"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 \"\"OB"), 3)
+                modded = modded[:-3] + mod_block + modded[-3:]
+                self.assertEqual(options.original_crypt(name, modded), original[:-3] + mod_block + b"SC\n")
+                self.assertEqual(options.patch_crypt(name, modded, {1500: 7, 1501: 8}),
+                                 options.patch_crypt(name, original[:-3] + mod_block + b"SC\n", {1500: 7, 1501: 8}))
+                # The previous version patched such a script once more.
+                twice = options._crypt_patch(modded, options._crypt_area(name), {1500: 7, 1501: 8})
+                self.assertEqual(options.patch_crypt(name, twice, {1500: 7, 1501: 8}),
+                                 options.patch_crypt(name, modded, {1500: 7, 1501: 8}))
 
     def test_another_mods_crypt_script_gets_the_same_decided_blocks(self):
         """The block that opens the crypt is found by its meaning: after a block

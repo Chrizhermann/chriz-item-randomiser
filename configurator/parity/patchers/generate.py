@@ -284,8 +284,39 @@ def quest_options_scenario(name: str, line_endings: str) -> Scenario:
                          + patched[-12 - trailer_length + 60:])):
         s.case(f"original_dialogue {label}", "quest_options.original_dialogue", {"name": "hlskull.dlg", "data": data},
                lambda data=data: quest_options.original_dialogue("hlskull.dlg", data))
+    # Another mod rewrote the patched dialogue, without the trailer, and the
+    # previous version's patch on top of that (the BG2:EE lab of 2026-11-23).
+    for interjection in (True, False):
+        modded = quest_tests.OriginalQuestOptionTests.mod_rewrite(patched, interjection)
+        with s.overrides():
+            double = quest_options._patch_hlskull(modded, moved)
+        for label, data in ((f"rewritten {interjection}", modded), (f"double {interjection}", double)):
+            s.case(f"patch_hlskull {label}", "quest_options.patch_hlskull", {"data": data, "refs": moved},
+                   lambda data=data: quest_options.patch_hlskull(data, moved))
+            s.case(f"original_dialogue {label}", "quest_options.original_dialogue",
+                   {"name": "hlskull.dlg", "data": data},
+                   lambda data=data: quest_options.original_dialogue("hlskull.dlg", data))
     for key in ("crypt526.bcs", "crypt202.bcs"):
         data, result = resources[key], crypts[key]
+        # Another mod compiled the patched script again, with its own object
+        # format and a block of its own, and the previous version's patch on top.
+        nl = b"\r\n" if b"\r\n" in result else b"\n"
+        empty = b'0 0 0 0 0 0 0 0 0 0 0 0 ""OB' + nl
+        mod_block = (b"CR" + nl + b"CO" + nl + b"TR" + nl + b'16399 0 0 0 0 "GLOBALModVar" "" OB' + nl + empty
+                     + b"TR" + nl + b"CO" + nl + b"RS" + nl + b"RE" + nl + b"100AC" + nl + b"30OB" + nl + empty
+                     + b"OB" + nl + empty + b"OB" + nl + empty + b'1 0 0 0 0"GLOBALModVar" "" AC' + nl
+                     + b"RE" + nl + b"RS" + nl + b"CR" + nl)
+        rewritten = result.replace(b'"GLOBALFLPR_KANGAXX" "" OB' + nl + empty,
+                                   b'"GLOBALFLPR_KANGAXX" "" OB' + nl + b'0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ""OB' + nl)
+        rewritten = rewritten[:-2 - len(nl)] + mod_block + rewritten[-2 - len(nl):]
+        with s.overrides():
+            twice = quest_options._crypt_patch(rewritten, quest_options._crypt_area(key), {1500: 7, 1501: 8})
+        for label, value in (("rewritten", rewritten), ("double", twice)):
+            s.case(f"original_crypt {label} {key}", "quest_options.original_crypt", {"name": key, "data": value},
+                   lambda key=key, value=value: quest_options.original_crypt(key, value))
+            s.case(f"patch_crypt {label} {key}", "quest_options.patch_crypt",
+                   {"name": key, "data": value, "refs": {1500: 7, 1501: 8}},
+                   lambda key=key, value=value: quest_options.patch_crypt(key, value, {1500: 7, 1501: 8}))
         s.case(f"patch_crypt {key}", "quest_options.patch_crypt",
                {"name": key, "data": data, "refs": {1500: 100, 1501: 101}},
                lambda key=key, data=data: quest_options.patch_crypt(key, data, {1500: 100, 1501: 101}))
