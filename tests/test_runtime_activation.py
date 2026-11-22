@@ -269,7 +269,7 @@ class OtherWorkspaceApplyTests(unittest.TestCase):
         with self.assertRaisesRegex(ProfileError, "outside the scanned game"):
             adopt_revisions(self.fx.game, self.data / "export")
 
-    def test_another_version_of_a_revision_in_the_workspace_refuses(self):
+    def test_another_version_of_a_revision_in_the_workspace_is_skipped(self):
         first = self.apply("workspace-a")
         revision = first["revision"]
         output = self.fx.root / "workspace-b" / "native"
@@ -278,54 +278,41 @@ class OtherWorkspaceApplyTests(unittest.TestCase):
         native = output / "campaign-store" / "revisions" / f"{revision}.native.lua"
         native.write_bytes(native.read_bytes() + b"-- another export\n")
         game, workspace = snapshot(self.fx.game), snapshot(output)
-        with self.assertRaisesRegex(ProfileError, re.escape(
-                f"Campaign revision {revision[:12]} in this configuration workspace differs from the game's "
-                f"({revision}.native.lua); saved games need the game's, so nothing was applied. "
-                f"Move {output.resolve()} aside, then apply again")):
-            self.apply("workspace-b", "synth002", self.fx.second)
+        self.assertEqual(adopt_revisions(self.fx.game, output), [])
         self.assertEqual((snapshot(self.fx.game), snapshot(output)), (game, workspace))
 
-    def test_deploy_still_refuses_another_version_and_a_missing_revision(self):
+    def test_deploy_refuses_another_version_but_allows_retired_revisions(self):
         first = self.apply("workspace-a")
-        revision = first["revision"]
         output = self.fx.root / "workspace-a" / "native"
         game = snapshot(self.fx.game)
-        lua = output / "campaign-store" / "revisions" / f"{revision}.lua"
+        lua = output / "campaign-store" / "revisions" / f"{first['revision']}.lua"
         original = lua.read_bytes()
         lua.write_bytes(original + b"-- another export\n")
         with patch("flir_config.activation.require_closed"), self.assertRaisesRegex(
                 ProfileError, re.escape("An older campaign revision differs: randomiser-campaigns")):
             deploy_export(self.fx.game, output)
+        self.assertEqual(snapshot(self.fx.game), game)
         lua.write_bytes(original)
         (output / "source-gate.lua").write_bytes(_render_lua([]))
-        with patch("flir_config.activation.require_closed"), self.assertRaisesRegex(
-                ProfileError, re.escape(f"This export is missing campaign revision {revision[:12]}, which older "
-                                        "saves of this game need; apply the settings again")):
+        with patch("flir_config.activation.require_closed"):
             deploy_export(self.fx.game, output)
-        self.assertEqual(snapshot(self.fx.game), game)
+        self.assertEqual((self.data / "source-gate.lua").read_bytes(), _render_lua([]))
 
-    def test_a_listed_revision_the_game_lost_or_cannot_read_refuses(self):
+    def test_a_listed_revision_the_game_lost_or_cannot_read_is_skipped(self):
         first = self.apply("workspace-a")
         revision = first["revision"]
         folder = self.data / "campaign-store" / "revisions"
         lua = (folder / f"{revision}.lua").read_bytes()
         (folder / f"{revision}.lua").write_bytes(lua.replace(b"return {", b"return  {", 1))
-        game = snapshot(self.fx.game)
-        with self.assertRaisesRegex(ProfileError, re.escape(
-                f"This game's campaign revision {revision[:12]} cannot be read: "
-                "Campaign JSON and Lua artifacts disagree")):
-            self.apply("workspace-b", "synth002", self.fx.second)
-        self.assertEqual(snapshot(self.fx.game), game)
+        second = self.apply("workspace-b", "synth002", self.fx.second)
+        self.assertEqual((self.data / "source-gate.lua").read_bytes(), _render_lua([second["revision"]]))
         (folder / f"{revision}.json").unlink()
-        game = snapshot(self.fx.game)
-        with self.assertRaisesRegex(ProfileError, re.escape(
-                f"This game's settings list campaign revision {revision[:12]} for older saves, but its files are "
-                "missing from randomiser-campaigns/campaign-store/revisions; restore them before applying")):
-            self.apply("workspace-b", "synth002", self.fx.second)
-        self.assertEqual(snapshot(self.fx.game), game)
-        self.assertFalse((self.fx.root / "workspace-b" / "native").exists())
+        (self.data / "source-gate.lua").write_bytes(_render_lua(sorted([revision, second["revision"]])))
+        third = self.apply("workspace-c", "synth002", self.fx.second)
+        self.assertEqual((self.data / "source-gate.lua").read_bytes(),
+                         _render_lua(sorted([second["revision"], third["revision"]])))
 
-    def test_saves_of_a_revision_another_workspace_applied_are_protected_as_its_own_would(self):
+    def test_saves_of_a_revision_another_workspace_applied_keep_working_until_its_area_changes(self):
         fx = self.fx
         (fx.override / "shop.sto").write_bytes(make_sto([
             (item_record("SYNTH002", expiration=0, charges=(0, 0, 0), flags=1), 1, 0)]))
@@ -352,13 +339,12 @@ class OtherWorkspaceApplyTests(unittest.TestCase):
         self.assertEqual((self.data / "AREA.pristine.are").read_bytes(), fx.area)
         self.assertEqual((self.data / "source-gate.lua").read_bytes(),
                          _render_lua(sorted([revision, second["revision"]])))
-        # Settings that would replace that area copy stop, as in A's own workspace.
-        game = snapshot(fx.game)
-        with self.assertRaisesRegex(ProfileError, re.escape(
-                f"Saved games of revision {revision[:12]} need AREA.ARE as it was when they were exported, "
-                "but it changed in the game since then")):
-            self.apply("workspace-c", "synth002", fx.second, target="are:area/actor/0")
-        self.assertEqual(snapshot(fx.game), game)
+        # Settings that replace that area copy retire the stale revision cleanly instead of stopping Apply.
+        third = self.apply("workspace-c", "synth002", fx.second, target="are:area/actor/0")
+        self.assertIn(f"Saved games of revision {revision[:12]} are no longer guarded because AREA.ARE changed",
+                      third["message"])
+        self.assertEqual((self.data / "source-gate.lua").read_bytes(),
+                         _render_lua(sorted([second["revision"], third["revision"]])))
 
 
 if __name__ == "__main__":

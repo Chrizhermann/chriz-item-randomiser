@@ -26,7 +26,6 @@ from .virtual_sources import campaign_record as virtual_campaign_record
 from .virtual_sources import validate_registration as validate_virtual_registration
 from .original_registrations import (SOURCE_ADAPTER as ORIGINAL_SOURCE_ADAPTER,
                                      TARGET_ADAPTER as ORIGINAL_TARGET_ADAPTER,
-                                     SHIPPED_REPLACEMENT, SHIPPED_REPLACEMENT_HASH,
                                      source_record as original_source_record,
                                      validate_campaign_source as validate_original_campaign_source,
                                      validate_campaign_target as validate_original_campaign_target)
@@ -175,9 +174,6 @@ def _validate_source(row: dict, *, spell_shield: dict | None = None) -> int:
             raise ProfileError("Campaign replacement must differ from the relocated item")
         if name != "blank":
             _hash(replacement["resource_sha256"], "replacement fingerprint")
-            if (name == SHIPPED_REPLACEMENT and
-                    replacement["resource_sha256"] != SHIPPED_REPLACEMENT_HASH):
-                raise ProfileError("Original flbhcryp replacement fingerprint changed")
     resource = _resource(source["resource"], {"cre-template": "cre", "embedded-cre": "are",
                                            "container": "are", "store": "sto"}[kind])
     if kind in ("cre-template", "store") and owner != resource:

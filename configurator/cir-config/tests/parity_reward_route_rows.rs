@@ -41,7 +41,7 @@ fn boss_loots_rows_of_aldeths_varcis_and_nemphres_rewards_are_their_routes() {
         let sword = row(&items, &format!("bg1:boss-loot:mode2:item:{preset}"));
         assert_eq!(mode2_route_source(&sword).unwrap(), Some(format!("original-source:bg1:mode2:item:{original}")));
     }
-    for (preset, original) in [(46, 16), (71, 20), (291, 136)] {
+    for (preset, original) in [(46, 16), (69, 20), (287, 136)] {
         let place = row(&places, &format!("bg1:boss-loot:mode2:target:{preset}"));
         assert_eq!(mode2_route_target(&place).unwrap(), Some(format!("bg1:mode2:target:{original}")));
     }

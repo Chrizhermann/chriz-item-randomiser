@@ -5,10 +5,9 @@ Host.__index = Host
 -- An unavailable target is retried after this many game ticks (15/second).
 -- Deferral itself never creates anything or picks another recipient; the
 -- adapter's rule may name another one on a later try (a quest reward's, FLPRNat
--- Adapter:_recipient). A dead
--- creature target's reward goes to the ground at its corpse instead, or at a
--- party member's feet where it left no body (FLPRNat); deps.notice tells the
--- player of the latter.
+-- Adapter:_recipient). A dead creature target's reward goes to the ground at
+-- its corpse instead; if a creature left no body or a container is gone, the
+-- reward is lost cleanly.
 Host.DEFER_TICKS = 30
 -- Guarded sources whose lease, and whose removal, one step observes.
 Host.LEASE_CHECKS = 16
@@ -19,7 +18,7 @@ Host.DEFERRABLE = { AREA_UNAVAILABLE = true, OWNER_MISSING = true, OWNER_AMBIGUO
     TARGET_NOT_ALIVE = true, TARGET_FAMILIAR = true,
     TARGET_INVENTORY_FULL = true, TARGET_QUEUE_BUSY = true, TARGET_NOT_EMPTY = true,
     TARGET_STACK_COLLISION = true, QUEST_NOT_CLAIMED = true, CORPSE_ITEM_AMBIGUOUS = true,
-    TARGET_ALIVE = true, PARTY_ITEM_AMBIGUOUS = true, TARGET_PARKED = true }
+    TARGET_ALIVE = true, TARGET_PARKED = true }
 -- Observation failures of a reward on its way that only say the world changed
 -- around it (FLPRNat): another item of its name, a lost or reused message, its
 -- pinned instance changed, its holder replaced. Since 1.0.5 such a delivery
@@ -275,7 +274,6 @@ function Host:_step(tick)
             self:_refresh_parked()
         else require_result(self.controller:observe(receipt)) end
         self.pending = nil
-        if receipt.notice and self.deps.notice then self.deps.notice(receipt.notice) end
         return
     end
     if self:_settle_parked(assignments, tick) then return end
@@ -366,6 +364,11 @@ function Host:_step(tick)
                     local command = require_result(self.controller:begin_delivery(assignment.unit, witness))
                     self.pending = command
                     require_result(self.native:execute(command))
+                    return
+                end
+                if reason == "TARGET_GONE" then
+                    self.deferred[assignment.unit] = nil
+                    require_result(self.controller:lose_delivery(assignment.unit))
                     return
                 end
                 if not Host.DEFERRABLE[reason] then error(reason or "HOST_OPERATION_FAILED", 0) end

@@ -375,22 +375,27 @@ class OriginalOptionExportTests(unittest.TestCase):
         self.assertFalse((f.output / 'UDDEMON.applied.dlg').exists())
         self.assertEqual({path.name: path.read_bytes() for path in base.parent.iterdir()
                           if path.name.startswith(earlier)}, kept)
-        # A target there that her reply could not hand over from keeps Apply's
-        # refusal: the runtime would stop in those saves.
+        # A target there that her reply could not hand over from retires the
+        # earlier revision instead of stopping Apply.
         for target in ({**plain, 'corpse_only': True}, {**plain, 'kind': 'container'}):
             with self.subTest(target=target):
                 stage(target)
-                with self.assertRaisesRegex(ProfileError, re.escape(
-                        f'Saved games of revision {earlier[:12]} need UDSILVER.DLG as it was when they were '
-                        'exported, but Apply would now replace it with another version; the runtime checks it '
-                        'whenever one of them is loaded and would stop CIR in it')):
-                    f.export(later)
-        # Nor does a changed copy of the earlier patch supersede.
+                ret = f.export(later)
+                self.assertEqual(ret['revisions'], [later])
+                self.assertEqual(ret['notes'], [
+                    f'Saved games of revision {earlier[:12]} are no longer guarded because UDSILVER.DLG changed'
+                ])
+                listed_files = set(json.loads((f.output / 'export-files.json').read_text())['files'])
+                self.assertNotIn('superseded.lua', listed_files)
+        # A changed copy of the earlier patch also retires the stale revision.
         stage(plain)
         for path in names:
             path.write_bytes(staged.replace(b'"FLPR_EA_EGGDEALIO","GLOBAL",1)', b'"FLPR_EA_EGGDEALIO","GLOBAL",2)', 1))
-        with self.assertRaisesRegex(ProfileError, f'Saved games of revision {earlier[:12]} need UDSILVER.DLG'):
-            f.export(later)
+        ret = f.export(later)
+        self.assertEqual(ret['revisions'], [later])
+        self.assertEqual(ret['notes'], [
+            f'Saved games of revision {earlier[:12]} are no longer guarded because UDSILVER.DLG changed'
+        ])
 
     def test_a_route_a_revision_was_exported_without_leaves_its_saves_alone(self):
         """Only then do its saves read a newer patch that adds the route."""
@@ -782,7 +787,7 @@ class OriginalOptionExportTests(unittest.TestCase):
                  ('eet-boss-loot', 'bg1:boss-loot:mode2:item:62', 'bg1:boss-loot:mode2:target:46'),
                  (16, 16, 'FLPR_QB1_16')),
                 ('nemphr', [item_record('SCRL1Q', flags=0, **self.COPY)], {21: 0}, {'options': {'scrolls': True}},
-                 ('eet-boss-loot', 'bg1:boss-loot:mode2:item:339', 'bg1:boss-loot:mode2:target:291'),
+                 ('eet-boss-loot', 'bg1:boss-loot:mode2:item:339', 'bg1:boss-loot:mode2:target:287'),
                  (159, 136, 'FLPR_QB1_159'))):
             with self.subTest(route=name):
                 f, revision, creature, _, changed = self.carried_campaign(name, rows, slots, preset=preset,
@@ -815,7 +820,7 @@ class OriginalOptionExportTests(unittest.TestCase):
         (f.override / f"{named['item']}.itm").write_bytes((f.override / 'synth001.itm').read_bytes())
         f.refresh()
         changed = mode2_rewards.patch_reward('dlg:varci', original, **naming)
-        configuration = self.mode2_configuration(f, 'bg1:boss-loot:mode2:item:71', 'bg1:boss-loot:mode2:target:71',
+        configuration = self.mode2_configuration(f, 'bg1:boss-loot:mode2:item:71', 'bg1:boss-loot:mode2:target:69',
                                                  'eet-boss-loot')
         revision = write_campaign(configuration['profile'], f.catalog, f.world,
                                   configuration['plan'], f.store)['revision']
@@ -825,7 +830,7 @@ class OriginalOptionExportTests(unittest.TestCase):
         source = native['sources']['original-source:bg1:boss-loot:mode2:item:71']
         self.assertEqual((source['route_source'], source['selected_global'], source['consumed_global']),
                          ('original-source:bg1:mode2:item:20', 'FLPR_QB1_20', 'FLPR_XB1_20'))
-        target = native['targets']['original-target:bg1:boss-loot:mode2:target:71']
+        target = native['targets']['original-target:bg1:boss-loot:mode2:target:69']
         self.assertEqual((target['kind'], target['area'], target['event_global'], target['recipient_local']),
                          ('quest', '*', 'FLPR_EB1_20', 'FLPR_RB1_20'))
         self.assertNotIn('route_target', target)
@@ -840,7 +845,7 @@ class OriginalOptionExportTests(unittest.TestCase):
         (f.override / 'varci.dlg').write_bytes(dialogue_fixture(mode2_rewards.resource_specs('dlg:varci', **naming)))
         (f.override / f"{named['item']}.itm").write_bytes((f.override / 'synth001.itm').read_bytes())
         f.refresh()
-        configuration = self.mode2_configuration(f, 'bg1:boss-loot:mode2:item:71', 'bg1:boss-loot:mode2:target:71',
+        configuration = self.mode2_configuration(f, 'bg1:boss-loot:mode2:item:71', 'bg1:boss-loot:mode2:target:69',
                                                  'eet-boss-loot')
         own = self.mode2_configuration(f, 'bg1:mode2:item:20', 'bg1:mode2:target:20', 'eet-original')
         plan = configuration['plan']
@@ -850,7 +855,7 @@ class OriginalOptionExportTests(unittest.TestCase):
         del plan['randomization']
         revision = write_campaign(configuration['profile'], f.catalog, f.world, plan, f.store)['revision']
         with self.assertRaisesRegex(ProfileError, '^Original recipient is the same place as '
-                                    'original-target:bg1:boss-loot:mode2:target:71; keep one of them: '
+                                    'original-target:bg1:boss-loot:mode2:target:69; keep one of them: '
                                     'original-target:bg1:mode2:target:20$'):
             f.export(revision)
 

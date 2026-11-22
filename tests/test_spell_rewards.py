@@ -111,18 +111,39 @@ class SpellRewardTests(unittest.TestCase):
         expected = bytearray(original)
         struct.pack_into("<H", expected, spell.EFFECT_OFFSET, 402)
         expected[spell.EFFECT_OFFSET + 0x14:spell.EFFECT_OFFSET + 0x1C] = b"FLPRKEY\0"
-        with patch.object(spell, "ORIGINAL_SHA256", hashlib.sha256(original).hexdigest()), \
-                patch.object(spell, "PATCHED_SHA256", hashlib.sha256(expected).hexdigest()):
-            result = spell.patch_key_spell(original)
-            self.assertEqual(result, expected)
-            self.assertEqual(spell.patch_key_spell(result), result)
-            self.assertEqual(spell.original_key_spell(result), original)
-            self.assertEqual(result[spell.EFFECT_OFFSET + 2:spell.EFFECT_OFFSET + 0x14],
-                             original[spell.EFFECT_OFFSET + 2:spell.EFFECT_OFFSET + 0x14])
-            self.assertEqual(result[:spell.EFFECT_OFFSET], original[:spell.EFFECT_OFFSET])
-            self.assertEqual(result[spell.EFFECT_OFFSET + 0x1C:], original[spell.EFFECT_OFFSET + 0x1C:])
-            with self.assertRaisesRegex(ProfileError, "changed"):
-                spell.patch_key_spell(result[:-1] + b"changed")
+        result = spell.patch_key_spell(original)
+        self.assertEqual(result, expected)
+        self.assertEqual(spell.patch_key_spell(result), result)
+        self.assertEqual(spell.original_key_spell(original), original)
+        self.assertEqual(spell.original_key_spell(result), original)
+        self.assertEqual(result[spell.EFFECT_OFFSET + 2:spell.EFFECT_OFFSET + 0x14],
+                         original[spell.EFFECT_OFFSET + 2:spell.EFFECT_OFFSET + 0x14])
+        self.assertEqual(result[:spell.EFFECT_OFFSET], original[:spell.EFFECT_OFFSET])
+        self.assertEqual(result[spell.EFFECT_OFFSET + 0x1C:], original[spell.EFFECT_OFFSET + 0x1C:])
+        with self.assertRaisesRegex(ProfileError, "Unsupported Deck of Many Things Key spell layout"):
+            spell.patch_key_spell(result[:-1] + b"changed")
+        with self.assertRaisesRegex(ProfileError, "Unsupported Deck of Many Things Key item effect"):
+            spell.patch_key_spell(original.replace(b"ring41", b"ring42"))
+
+        # Mod-edited SPL V1 with changed header and shifted effect table still patches cleanly.
+        shifted = bytearray(442)
+        shifted[:114] = original[:114]
+        shifted[0x34] ^= 1
+        struct.pack_into("<IHIHH", shifted, 0x64, 114, 1, 154, 0, 0)
+        shifted[114:154] = original[114:154]
+        struct.pack_into("<HH", shifted, 114 + 0x1E, 6, 0)
+        shifted[154:154 + 48] = struct.pack("<H", 99) + bytes(46)
+        shifted[154 + 48:] = original[154:]
+        shifted_orig = bytes(shifted)
+        shifted_off = spell.EFFECT_OFFSET + 48
+        patched_shifted = spell.patch_key_spell(shifted_orig)
+        self.assertEqual(patched_shifted[:shifted_off], shifted_orig[:shifted_off])
+        self.assertEqual(patched_shifted[shifted_off + 2:shifted_off + 0x14],
+                         shifted_orig[shifted_off + 2:shifted_off + 0x14])
+        self.assertEqual(patched_shifted[shifted_off + 0x1C:], shifted_orig[shifted_off + 0x1C:])
+        self.assertEqual(struct.unpack_from("<H", patched_shifted, shifted_off)[0], 402)
+        self.assertEqual(patched_shifted[shifted_off + 0x14:shifted_off + 0x1C], b"FLPRKEY\0")
+        self.assertEqual(spell.original_key_spell(patched_shifted), shifted_orig)
 
     def test_callback_preserves_unselected_reward_and_gates_selected_reward(self):
         for runtime in (Lua51, Lua53, LuaJIT):

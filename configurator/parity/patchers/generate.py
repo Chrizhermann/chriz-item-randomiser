@@ -76,11 +76,7 @@ class Scenario:
     def overrides(self) -> ExitStack:
         stack = ExitStack()
         for table, entries in self.pins.items():
-            if table == "spell_rewards":
-                for key, value in entries.items():
-                    stack.enter_context(patch.object(spell_rewards, key, value))
-            else:
-                stack.enter_context(patch.dict(TABLES[table], entries))
+            stack.enter_context(patch.dict(TABLES[table], entries))
         return stack
 
     def encode(self, value):
@@ -379,13 +375,27 @@ def dialogue_parts(data: bytes, name: str) -> dict:
 # ---------------------------------------------------------------- spell
 
 
-def spell_scenario(name: str, fixture: bytes, patched_hash: str | None = None) -> Scenario:
-    expected = bytearray(spell_tests.spell_fixture())
-    struct.pack_into("<H", expected, spell_rewards.EFFECT_OFFSET, 402)
-    expected[spell_rewards.EFFECT_OFFSET + 0x14:spell_rewards.EFFECT_OFFSET + 0x1C] = b"FLPRKEY\0"
+def modded_spell_fixture() -> bytes:
+    base = spell_tests.spell_fixture()
+    data = bytearray(442)
+    data[:114] = base[:114]
+    data[0x34] ^= 1
+    struct.pack_into("<IHIHH", data, 0x64, 114, 1, 154, 0, 0)
+    data[114:154] = base[114:154]
+    struct.pack_into("<HH", data, 114 + 0x1E, 6, 0)
+    data[154:154 + 48] = struct.pack("<H", 99) + bytes(46)
+    data[154 + 48:] = base[154:]
+    return bytes(data)
+
+
+def spell_scenario(name: str, fixture: bytes) -> Scenario:
+    base = modded_spell_fixture() if len(fixture) == 442 else spell_tests.spell_fixture()
+    expected = bytearray(base)
+    offset = len(expected) - 2 * 48
+    struct.pack_into("<H", expected, offset, 402)
+    expected[offset + 0x14:offset + 0x1C] = b"FLPRKEY\0"
     expected = bytes(expected)
-    s = Scenario(name, {"spell_rewards": {"ORIGINAL_SHA256": sha(fixture),
-                                          "PATCHED_SHA256": patched_hash or sha(expected)}})
+    s = Scenario(name)
     if name == "spell_rewards":
         s.case("SPELL", "spell_rewards.SPELL", {}, lambda: spell_rewards.SPELL)
         s.case("PAYLOAD", "spell_rewards.PAYLOAD", {}, lambda: spell_rewards.PAYLOAD)
@@ -2150,8 +2160,8 @@ def reward_route_rows_scenario() -> Scenario:
                            {"id": None}, {"source_ref": "lists/locations/mode2/bg1.2da:46"})}
     chosen = {"items": ("bg1:boss-loot:mode2:item:62", "bg1:boss-loot:mode2:item:71",
                         "bg1:boss-loot:mode2:item:339", "bg1:mode2:item:16"),
-              "targets": ("bg1:boss-loot:mode2:target:46", "bg1:boss-loot:mode2:target:71",
-                          "bg1:boss-loot:mode2:target:291", "bg1:mode2:target:16", "bg2:mode2:target:17")}
+              "targets": ("bg1:boss-loot:mode2:target:46", "bg1:boss-loot:mode2:target:69",
+                          "bg1:boss-loot:mode2:target:287", "bg1:mode2:target:16", "bg2:mode2:target:17")}
     for kind, identities in chosen.items():
         for identity in identities:
             row = rows[(kind, identity)]
@@ -2610,7 +2620,7 @@ def main() -> None:
         spell_scenario("spell_rewards", spell_tests.spell_fixture()),
         spell_scenario("spell_rewards_layout", spell_tests.spell_fixture()[:-1]),
         spell_scenario("spell_rewards_effect", spell_tests.spell_fixture().replace(b"ring41", b"ring42")),
-        spell_scenario("spell_rewards_reviewed", spell_tests.spell_fixture(), patched_hash="0" * 64),
+        spell_scenario("spell_rewards_reviewed", modded_spell_fixture()),
         mode2_scenario(),
         mode2_trgeni_scenario(), copies_scenario(),
         container_scenario("container_rewards", "lf"),

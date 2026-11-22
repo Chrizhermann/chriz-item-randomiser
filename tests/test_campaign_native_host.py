@@ -96,7 +96,7 @@ local function setup(Core,Host)
             local result=f.settle_result
             if type(result)=="string" then return nil,result end
             local receipt=copy(request); receipt.session,receipt.token=request.session,request.token
-            receipt.arrived,receipt.holder=result.arrived,result.holder
+            receipt.arrived,receipt.holder,receipt.lost=result.arrived,result.holder,result.lost
             return receipt
         end
         function native:on_observation_boundary(tick)
@@ -124,10 +124,9 @@ local function setup(Core,Host)
                 f.leave=nil; receipt.parked=1; self.pending=nil; return receipt
             end
             if command.kind=="suppress" then receipt.removed,receipt.remaining=1,0
+            elseif command.kind=="deliver" and f.lost then f.lost=nil; receipt.created,receipt.lost=0,1
             elseif f.held then receipt.created,receipt.nonce_bound_instance,receipt.lootable,receipt.held=1,1,0,1
             else receipt.created,receipt.nonce_bound_instance,receipt.lootable=1,1,1 end
-            -- FLPRNat's notice of a reward at a party member's feet, one per delivery.
-            if command.kind=="deliver" and f.notices then receipt.notice=table.remove(f.notices,1) end
             self.pending=nil; return receipt
         end
         -- FLPRNat's Adapter:unsettle: the reward on its way parks.
@@ -361,25 +360,29 @@ function cases.held_receipt_for_non_creature_target_is_quarantined_and_stops(Cor
     assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.quarantined)
 end
 
--- A reward that fell at a party member's feet: the host passes its notice on
--- once the controller has confirmed that reward, and only then; without
--- deps.notice the campaign runs as before.
-function cases.notice_of_a_reward_at_the_partys_feet_follows_its_confirmation(Core,Host)
-    local f=setup(Core,Host)
-    local told={}
-    f.deps.notice=function(info)
-        local confirmed=0
-        for _,assignment in ipairs(f.host:inspect().assignments) do
-            if assignment.delivery_phase==Core.PHASE.confirmed then confirmed=confirmed+1 end
-        end
-        told[#told+1]={info=info,confirmed=confirmed,journal=f.values.flpr_jkind}
+-- A vanished or lost reward transitions its assignment to Core.PHASE.lost and
+-- lets the remaining deliveries complete cleanly.
+function cases.target_gone_marks_delivery_lost_and_completes(Core,Host)
+    local f=setup(Core,Host); assert(f:capture())
+    f.unavailable_targets={["are:bg2600/container/5"]="TARGET_GONE"}
+    f:finish()
+    assert(#f.events==5 and #f.host:inspect().deferred==0)
+    local phases={}
+    for _,assignment in ipairs(f.host:inspect().assignments) do
+        phases[assignment.target_id]=assignment.delivery_phase
     end
-    local notice={item=7101,resref="flpri1",member="Kara"}
-    f.notices={notice}
-    assert(f:capture()); f:finish()
-    assert(#told==1 and told[1].info==notice and told[1].confirmed==1 and told[1].journal==0)
-    f=setup(Core,Host); f.notices={{item=7101,resref="flpri1",member="Kara"}}
-    assert(f:capture()); f:finish()
+    assert(phases["are:bg2600/container/5"]==Core.PHASE.lost)
+end
+function cases.inflight_delivery_that_loses_target_completes_as_lost(Core,Host)
+    local f=setup(Core,Host); assert(f:capture())
+    f.lost=true; f:finish()
+    assert(#f.events==6)
+    local lost_count,confirmed_count=0,0
+    for _,assignment in ipairs(f.host:inspect().assignments) do
+        if assignment.delivery_phase==Core.PHASE.lost then lost_count=lost_count+1
+        elseif assignment.delivery_phase==Core.PHASE.confirmed then confirmed_count=confirmed_count+1 end
+    end
+    assert(lost_count==1 and confirmed_count==2)
 end
 
 -- Finding 5 (Chris, 2026-10-27): the party leaves the place while a reward is
@@ -436,6 +439,15 @@ function cases.parked_reward_that_did_not_arrive_is_delivered_again(Core,Host)
         if event.kind=="deliver" and event.target==f.events[4].target then again=again+1 end
     end
     assert(#f.events==7 and again==2 and f.events[5].nonce>f.events[4].nonce)
+end
+function cases.parked_reward_whose_target_vanished_marks_lost_and_completes(Core,Host)
+    local f=setup(Core,Host); f.settle=5; f.settle_result={arrived=0,lost=1}; delivery_parked(f)
+    f:finish()
+    assert(#f.events==6)
+    local assignments=f.host:inspect().assignments
+    assert(assignments[1].delivery_phase==Core.PHASE.lost)
+    assert(assignments[2].delivery_phase==Core.PHASE.confirmed)
+    assert(assignments[3].delivery_phase==Core.PHASE.confirmed)
 end
 -- The host tells the adapter which rewards are parked as soon as one parks
 -- (Adapter:set_parked); the adapter says which other deliveries wait for it.
@@ -1189,50 +1201,6 @@ function cases.bootstrap_stopped_message_stays_in_the_log_without_the_engine_pop
     popupInfo=nil; f.values.flpr_state=2
     f.root.Poll(); f.root.Poll()
     assert(#f.shown==1 and f.shown[1]==FLPRUI_Text("stopped") and #f.infos==0)
-end
--- A reward that fell at a party member's feet (FLPRNat's notice): the message
--- log names the item and the member at once, and the info popup shows each
--- message in turn, once the player has closed the one before.
-function cases.bootstrap_tells_the_player_of_each_reward_at_the_partys_feet(Core,Host,Globals,text)
-    local f=bootstrap(Core,Host,Globals,text)
-    Infinity_FetchString=function(ref) return ({[4720]="Cloak of Mirroring"})[ref] end
-    local open=false
-    Infinity_IsMenuOnStack=function(name)
-        if name=="POPUP_INFO" then return open end
-        return name=="WORLD_ACTIONBAR" and f.world
-    end
-    local shown_info=popupInfo
-    popupInfo=function(info) shown_info(info); open=true end
-    -- cdtweaks colours a companion's name; an item without a name shows its resref.
-    -- The third fell there because its container is not in its area.
-    f.notices={{item=4720,resref="clck07",member="^0xFF8E23FFMinsc^-",why="vanished"},{resref="sw1h54",member="Kara"},
-        {item=4720,resref="clck07",member="Imoen",why="container"}}
-    bootstrap_to_complete(f)
-    local first=FLPRUI_Text("vanished"):gsub("{item}","Cloak of Mirroring"):gsub("{member}","Minsc")
-    local second=FLPRUI_Text("vanished"):gsub("{item}","SW1H54"):gsub("{member}","Kara")
-    local third=FLPRUI_Text("container_gone"):gsub("{item}","Cloak of Mirroring"):gsub("{member}","Imoen")
-    assert(first=="Cloak of Mirroring falls to the ground at Minsc's feet. Whoever carried it left no body behind.",
-        first)
-    assert(third=="Cloak of Mirroring falls to the ground at Imoen's feet. Its hiding place is gone.",third)
-    local logged={}
-    for _,line in ipairs(f.shown) do logged[line]=true end
-    assert(logged[first] and logged[second] and logged[third] and #f.shown==4)
-    assert(#f.infos==1 and f.infos[1]==first)
-    local clock=EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime
-    clock.m_gameTime=clock.m_gameTime+1; f.root.Poll(); assert(#f.infos==1)
-    open=false; f.root.Poll(); assert(#f.infos==2 and f.infos[2]==second)
-    open=false; f.root.Poll(); assert(#f.infos==3 and f.infos[3]==third)
-    open=false; f.root.Poll(); f.root.Poll(); assert(#f.infos==3 and f.root.Notices==nil)
-    Infinity_FetchString=nil
-end
-function cases.bootstrap_notice_failure_is_recorded_and_the_campaign_goes_on(Core,Host,Globals,text)
-    local f=bootstrap(Core,Host,Globals,text)
-    Infinity_FetchString=function() error("TLK_UNAVAILABLE",0) end
-    f.notices={{item=4720,resref="clck07",member="Minsc"}}
-    bootstrap_to_complete(f)
-    assert(f.error_file:find("notice: TLK_UNAVAILABLE",1,true),tostring(f.error_file))
-    assert(#f.shown==1 and #f.infos==0 and f.root.Notices==nil)
-    Infinity_FetchString=nil
 end
 function cases.bootstrap_stops_held_capture_when_host_stops_or_world_changes(Core,Host,Globals,text)
     for _, boundary in ipairs({"disabled", "new-game", "destroy"}) do

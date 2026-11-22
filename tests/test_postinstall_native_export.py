@@ -288,11 +288,9 @@ class NativeExportTests(unittest.TestCase):
         self.assertEqual((self.output / "next.lua").read_bytes(), _render_lua(b))
         self.assertEqual(snapshot(self.game), game_before)
 
-    def test_an_area_an_earlier_revision_guards_must_stay_as_it_was(self):
-        # At every start the runtime compares the area each revision's guarded
-        # sources recorded with the one pristine copy of it. A new revision would
-        # replace that copy with the changed area, and the earlier revision would
-        # then stop the runtime for every game: Apply says so and writes nothing.
+    def test_a_changed_guarded_area_retires_the_earlier_revision(self):
+        # Where a game's area changed since an earlier revision exported it,
+        # retiring that revision lets the current configuration export cleanly.
         earlier = self.write()
         self.export(earlier)
         changed = bytearray(self.area)
@@ -300,11 +298,12 @@ class NativeExportTests(unittest.TestCase):
         (self.override / "area.are").write_bytes(changed)
         self.refresh()
         later = self.write(("synth001", "synth002"))
-        before = snapshot(self.output)
-        with self.assertRaisesRegex(ProfileError, f"Saved games of revision {earlier[:12]} need AREA.ARE as it was "
-                                    "when they were exported, but it changed in the game since then"):
-            self.export(later)
-        self.assertEqual(snapshot(self.output), before)
+        result = self.export(later)
+        self.assertEqual(result["revisions"], [later])
+        self.assertEqual(result["notes"], [
+            f"Saved games of revision {earlier[:12]} are no longer guarded because AREA.ARE changed"
+        ])
+        self.assertEqual((self.output / "source-gate.lua").read_bytes(), _render_lua([later]))
 
     def test_an_earlier_revision_keeps_its_files_when_a_file_it_only_reads_changed(self):
         earlier = self.write()

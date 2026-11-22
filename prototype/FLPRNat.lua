@@ -6,15 +6,11 @@ local Native = {}
 -- The ordinary transport consumes this message on an engine update. Allow a
 -- conservative 20 game seconds (15 ticks/second), never unlimited settling.
 -- Paused time does not consume this allowance; this is not a wall-clock timer.
--- A reward found nowhere gets it once more from then, to fall at a party
--- member's feet (Adapter:_lost_reward).
 Native.MAX_SETTLE_TICKS = 300
 -- A reward that reached a creature as it died lies in the body until the
 -- death drop takes it along. One that came after that drop would stay there
 -- for good; this many game ticks after CIR saw the death, CIR drops it at the
--- corpse itself (Adapter:_corpse_reward). A reward whose creature is gone from
--- the game and that is nowhere falls at a party member's feet this many ticks
--- after CIR saw the creature gone (Adapter:_lost_reward).
+-- corpse itself (Adapter:_corpse_reward).
 Native.DEATH_DROP_TICKS = 15
 -- CIR looks for a reward its dying creature dropped (Adapter:_find_dropped)
 -- at most once in this many game ticks: each look reads every object of the
@@ -48,9 +44,8 @@ local lists = { "m_lVertSort", "m_lVertSortBack", "m_lVertSortFlight", "m_lVertS
 local required = { "EEex_Area_GetVisible", "EEex_GameObject_Get", "EEex_GameObject_CastUserType",
     "EEex_GameObject_IsSprite", "EEex_Utility_IterateCPtrList", "EEex_UDToPtr",
     "EEex_Resource_Demand", "EEex_Action_ExecuteResponseStringOnAIBaseInstantly", "EEex_CastUD" }
--- The last three serve a reward whose creature left no body (Adapter:_inspect_party_ground).
 local creature_required = { "EEex_Sprite_GetPortraitIndex", "EEex_GameState_GetGlobalInt",
-    "EEex_Sprite_GetInPortrait", "EEex_Sprite_GetName" }
+    "EEex_Sprite_GetInPortrait" }
 
 local function integer(value, lo, hi)
     return type(value) == "number" and value == math.floor(value) and value >= lo and value <= hi
@@ -132,29 +127,11 @@ local function area_ids(api, area)
     end
     return ids
 end
--- The game text of the name the player sees on an item, by its flags
--- (identified or not), or nil.
-local function shown_name(api, item)
-    local header = api.EEex_Resource_Demand(item.resref, "ITM")
-    for _, field in ipairs(item.flags % 2 == 1 and { "identifiedName", "genericName" } or { "genericName" }) do
-        local ref = header and header[field]
-        if integer(ref, 1, 2147483646) then return ref end
-    end
-end
--- What the player is told of the reward <p> at a party member's feet
--- (FLPRHost's notice), and <why> it fell there: its creature "vanished", or
--- its "container" is not in its area (Adapter:_gone).
-local function party_notice(api, member, p, why)
-    local name = api.EEex_Sprite_GetName(member)
-    return { item = shown_name(api, p), resref = p.resref, member = type(name) == "string" and name or nil,
-        why = why }
-end
-
 function Native.new(api, fixture, seed, reward_payload)
     assert(type(api) == "table" and type(fixture) == "table", "NATIVE_CONFIG_INVALID")
     for _, name in ipairs(required) do assert(type(api[name]) == "function", name .. "_MISSING") end
     local self = setmetatable({ api = api, sources = {}, targets = {}, reservations = {},
-        attempted = {}, tick = nil, pending = nil, last_error = nil, source_resrefs = {}, held = {},
+        attempted = {}, tick = nil, pending = nil, last_error = nil, source_resrefs = {},
         placed = {}, seed=seed, reward_payload=reward_payload, container_latched={}, route_targets={},
         owed_handovers={}, parked={}, steps=0, unmarked={} }, Adapter)
     local identities, source_resrefs, creatures, guarded_ids, routes = {}, self.source_resrefs, false, {}, {}
@@ -1466,7 +1443,7 @@ function Adapter:_inspect(endpoint, id, source, source_id, unit, member, paid)
             return self:_inspect_ground(endpoint, id, self:_reward(source_id, unit), corpse, member, paid)
         end
         if reason == "OWNER_MISSING" and source and self:_gone(endpoint) then
-            return self:_inspect_party_ground(endpoint, id, self:_reward(source_id, unit), member, paid)
+            return nil, "TARGET_GONE"
         end
         return nil, reason
     end
@@ -1573,77 +1550,17 @@ end
 -- (OWNER_MISSING) that can never hold its reward: a creature that vanished,
 -- or any container. A container is part of its area, and none of its script
 -- name is there: a mod took it out of the area after Apply, or the game
--- removed a pile once it was empty. Item Randomiser's reward would be lost
--- with it.
+-- removed a pile once it was empty.
 function Adapter:_gone(endpoint)
     return endpoint.kind == "container" or endpoint.kind == "ground-pile" or self:_vanished(endpoint)
 end
 
--- Such a target can never hold its reward either. Chris, 2026-10-26, on
--- creatures: "Einfach das Item auf dem Boden droppen mit einer Nachricht", so
--- clear that nobody overlooks it; on containers, 2026-11-02, the same ("ok").
--- It falls to the ground at the feet of a party member in the visible area,
--- the first in portrait order who can drop it, as at a corpse: CreateItem on a
--- party member stores it in the first empty backpack slot at once
--- (docs/native-creature-transport-evidence.md), DropItem moves it into a pile
--- at the member. The receipt names the item and the member for the player
--- (FLPRHost's notice). While no member can drop it, it waits.
-function Adapter:_inspect_party_ground(endpoint, id, reward, place_member, paid)
-    local supported, reason = self:_supported(reward)
-    if not supported then return nil, reason end
-    local queue = self:_queue()
-    -- DropItem may reuse a pile near the member, as near a corpse.
-    if container_add(queue) then return nil, "TARGET_QUEUE_BUSY" end
-    local member, waiting = self:_dropper(reward, queue)
-    if not member then return nil, waiting end
-    self.reservations[endpoint.identity] = { owner = member.owner, items = member.items, kind = "deliver", id = id,
-        ground = true, portrait = member.portrait, empty = member.empty, reward = reward, endpoint = endpoint }
-    return { identity = endpoint.identity, target_id = id, accepts = 1, ground = true,
-        settle = settle_value(0, self:_count_piles(reward.resref), place_member, paid) }
-end
-
--- The first party member in portrait order who can drop <reward> at its
--- feet: alive in the visible area, with an empty backpack slot, no item of
--- the reward's name (DropItem takes an item by name) and no message queued.
--- Else nil and why none can, the first member's reason.
-function Adapter:_dropper(reward, queue)
-    local api = self.api
-    local present, waiting = area_ids(api, api.EEex_Area_GetVisible()), nil
-    for portrait = 0, 5 do
-        local member = api.EEex_Sprite_GetInPortrait(portrait)
-        if member and present[member.m_id] and api.EEex_GameObject_IsSprite(member, false) == true then
-            local owner = { object = member, id = member.m_id, pointer = pointer(api, member) }
-            local items, named = self:_items(owner, true), false
-            for _, item in ipairs(items) do
-                if item.payload.resref == reward.resref then named = true end
-            end
-            local empty = empty_backpack(items)
-            if named then waiting = waiting or "PARTY_ITEM_AMBIGUOUS"
-            elseif #empty == 0 then waiting = waiting or "TARGET_INVENTORY_FULL"
-            elseif creature_conflict(queue, owner.id, self.source_resrefs) then waiting = waiting or "TARGET_QUEUE_BUSY"
-            else return { owner = owner, items = items, empty = empty, portrait = portrait } end
-        end
-    end
-    return nil, waiting or "OWNER_MISSING"
-end
-
--- The corpse or party member a ground delivery's reservation names, as long
--- as it still is: the same corpse, or the same living member in the visible
--- area while the target is still gone (Adapter:_gone).
+-- The corpse a ground delivery's reservation names, as long as it still is.
 function Adapter:_drop_owner(endpoint, reserved)
-    local api = self.api
     local owner, reason, corpse = self:_resolve(endpoint, "target")
-    if not reserved.portrait then
-        if owner or reason ~= "TARGET_NOT_ALIVE" or not corpse or corpse.id ~= reserved.owner.id or
-            corpse.pointer ~= reserved.owner.pointer then return nil end
-        return corpse
-    end
-    if owner or reason ~= "OWNER_MISSING" or not self:_gone(endpoint) then return nil end
-    local member = api.EEex_Sprite_GetInPortrait(reserved.portrait)
-    if not member or member.m_id ~= reserved.owner.id or pointer(api, member) ~= reserved.owner.pointer or
-        api.EEex_GameObject_IsSprite(member, false) ~= true or
-        not area_ids(api, api.EEex_Area_GetVisible())[member.m_id] then return nil end
-    return { object = member, id = member.m_id, pointer = reserved.owner.pointer }
+    if owner or reason ~= "TARGET_NOT_ALIVE" or not corpse or corpse.id ~= reserved.owner.id or
+        corpse.pointer ~= reserved.owner.pointer then return nil end
+    return corpse
 end
 
 -- The ground pile with this object id in the visible area of the endpoint, or
@@ -1886,12 +1803,11 @@ function Adapter:execute(command)
     return true
 end
 
--- The reward of a dead creature target, at its corpse (Adapter:_inspect_ground)
--- or at a party member's feet (Adapter:_inspect_party_ground). CreateItem
--- stores it in one empty slot of that sprite at once; DropItem then takes that
--- instance out again and queues one container add into a ground pile at the
--- sprite, a pile it reuses or creates. Bind that message to this nonce, as
--- for a container target; later observations find the pile by its id.
+-- The reward of a dead creature target, at its corpse (Adapter:_inspect_ground).
+-- CreateItem stores it in one empty slot of that sprite at once; DropItem then
+-- takes that instance out again and queues one container add into a ground pile
+-- at the sprite, a pile it reuses or creates. Bind that message to this nonce,
+-- as for a container target; later observations find the pile by its id.
 function Adapter:_execute_ground(command, reserved, endpoint, p)
     local api = self.api
     local owner = self:_drop_owner(endpoint, reserved)
@@ -1905,9 +1821,6 @@ function Adapter:_execute_ground(command, reserved, endpoint, p)
     if creature_conflict(before_queue, owner.id, self.source_resrefs) or container_add(before_queue) then
         return nil, "DELIVERY_QUEUE_NOT_EXCLUSIVE"
     end
-    -- What the player is told of a reward at a party member's feet.
-    local notice = reserved.portrait and party_notice(api, owner.object, p,
-        endpoint.sprite and "vanished" or "container") or nil
     local tried = self.attempted[command.session] or {}
     self.attempted[command.session] = tried; tried[command.nonce] = true
     local receipt = { session = command.session, kind = command.kind, index = command.index,
@@ -1915,7 +1828,7 @@ function Adapter:_execute_ground(command, reserved, endpoint, p)
         source_id = command.source_id, target_id = command.target_id, payload = payload(p) }
     -- Its pile is in the visible area (Adapter:_ground_left).
     self.pending = { receipt = receipt, endpoint = endpoint, kind = "target", owner = owner,
-        before = before, tick = self.tick, complete = false, ground = true, notice = notice,
+        before = before, tick = self.tick, complete = false, ground = true,
         area = text(api.EEex_Area_GetVisible().m_resref) }
     self.reservations[command.identity] = nil
     -- Pending/attempted are published first; an exception must disable this
@@ -2001,7 +1914,7 @@ function Adapter:observe(command)
     -- A reward waits while no area is shown (loading one): nothing can be read.
     if pending.kind == "target" and not self.api.EEex_Area_GetVisible() then return nil, "DELIVERY_SETTLING" end
     if self:_away(pending.endpoint) or self:_ground_left(pending) then return self:_left(pending, receipt) end
-    if pending.queued and self.tick - (pending.lost_tick or pending.tick) >= Native.MAX_SETTLE_TICKS then
+    if pending.queued and self.tick - pending.tick >= Native.MAX_SETTLE_TICKS then
         pending.complete = false
         self.last_error = "DELIVERY_SETTLING_TIMEOUT"
         return nil, self.last_error
@@ -2119,7 +2032,7 @@ function Adapter:_left(pending, receipt)
     end
     receipt.created, receipt.nonce_bound_instance = 1, 1
     if pending.found or pending.ground then
-        receipt.lootable, receipt.holder, receipt.notice = 1, "ground", pending.notice
+        receipt.lootable, receipt.holder = 1, "ground"
     elseif pending.endpoint.kind == "creature" then
         -- Held by its creature, as Adapter:_observe_creature tells it.
         receipt.lootable, receipt.held, receipt.holder, receipt.slot = 0, 1, "creature", pending.created_slot
@@ -2193,7 +2106,6 @@ function Adapter:_on_ground(pending, receipt, pile, item_pointer)
     if not supported then return nil, reason end
     self:_note_placed(pile, item_pointer)
     receipt.created, receipt.nonce_bound_instance, receipt.lootable, receipt.holder = 1, 1, 1, "ground"
-    receipt.notice = pending.notice
     self.pending = nil
     return receipt
 end
@@ -2256,8 +2168,8 @@ end
 -- - Gone, while its object is still there (it left the area alive, say): its
 --   items are read where it is now. CIR runs no action on it.
 -- - Dead or gone and never seen in its body: on the ground (Adapter:_find_dropped).
---   Where its creature is gone from the game and the reward is nowhere, it
---   falls at a party member's feet (Adapter:_lost_reward).
+--   Where its creature is gone from the game and the reward is nowhere, the
+--   reward is lost.
 -- A party member keeps its items when it dies (a quest target's recipient).
 function Adapter:_observe_creature(pending, receipt)
     if pending.found then return self:_observe_found(pending, receipt) end
@@ -2351,16 +2263,6 @@ function Adapter:_observe_creature(pending, receipt)
     -- That is not proof of lootability: the death drop is the engine's. A quest
     -- reward's recipient that left the party on its way holds it too.
     receipt.lootable, receipt.held, receipt.holder = 0, 1, "creature"
-    -- A merged reward has no instance of its own to bind a drop trace to.
-    if state == "alive" and not pending.merged then
-        -- Session-only provenance. A save reload cannot reconstruct this record
-        -- by finding another item with the same name, address, or payload.
-        self.held[receipt.index] = { session=receipt.session, revision=receipt.revision,
-            nonce=receipt.nonce, source_id=receipt.source_id, target_id=receipt.target_id,
-            owner_id=owner.id, owner_pointer=owner.pointer, item_pointer=kept.pointer,
-            slot=kept.slot, payload=payload(kept.payload), reward=payload(receipt.payload),
-            endpoint=pending.endpoint }
-    end
     self.pending = nil
     return receipt
 end
@@ -2404,9 +2306,8 @@ end
 -- come back as other objects. Where it left, the reward parks (Adapter:_left).
 -- Where the creature is gone from the game (<owner> nil: its object no longer
 -- exists) and nothing like the reward has come to the ground or is on its way
--- there for DEATH_DROP_TICKS, the reward is nowhere (Adapter:_lost_reward),
--- with a settling time of its own. Otherwise it waits, at most until the
--- settling time is over.
+-- there for DEATH_DROP_TICKS, the reward is lost cleanly. Otherwise it waits,
+-- at most until the settling time is over.
 function Adapter:_find_dropped(pending, queue, owner)
     local created = pending.created
     for _, item in ipairs(pending.before) do
@@ -2435,45 +2336,17 @@ function Adapter:_find_dropped(pending, queue, owner)
     if count > 1 then return nil, "DROPPED_REWARD_AMBIGUOUS" end
     if count == 0 then
         if owner or self.tick - pending.gone_tick < Native.DEATH_DROP_TICKS then return nil, "DELIVERY_SETTLING" end
-        pending.lost_tick = pending.lost_tick or self.tick
-        return self:_lost_reward(pending, queue)
+        local receipt = pending.receipt
+        receipt.created = 0
+        receipt.lost = 1
+        self.pending = nil
+        return receipt
     end
     if reward_copy(found.item.payload, created) == "identified" then
         self:_preserve_container_flags(found.pile, found.item, created)
     end
     pending.found = { id = found.pile.id, pile_pointer = found.pile.pointer, pointer = found.item.pointer }
     pending.found_tick = self.tick
-    return nil, "DELIVERY_SETTLING"
-end
-
--- A reward whose creature is gone from the game, and that is nowhere: its
--- message ran when the creature was gone already, or it went with the
--- creature. Chris, 2026-10-26: a reward whose carrier left no body falls to
--- the ground at a party member's feet, with a message. So does this one, as
--- where the carrier was gone before its delivery began
--- (Adapter:_inspect_party_ground): CreateItem on the first member who can
--- drop it, DropItem, then the drop is followed under the delivery's nonce
--- (Adapter:_observe_ground). It waits while no member can.
-function Adapter:_lost_reward(pending, queue)
-    local p = pending.receipt.payload
-    local supported, reason, stack_limit = self:_supported(p)
-    if not supported then return nil, reason end
-    if container_add(queue) then return nil, "DELIVERY_SETTLING" end
-    local member = self:_dropper(p, queue)
-    if not member then return nil, "DELIVERY_SETTLING" end
-    -- The receipt waits for this one drop; an exception disables the adapter
-    -- and never repeats the action.
-    local created, message, pile = self:_create_drop(member.owner, pending.endpoint, member.items, member.empty,
-        p, stack_limit, queue)
-    if not created then
-        pending.complete = false
-        self.last_error = "CREATED_INSTANCE_UNPROVEN"
-        return nil, self.last_error
-    end
-    pending.ground, pending.queued, pending.created = true, message, created
-    pending.notice = party_notice(self.api, member.owner.object, p, "vanished")
-    pending.pile_before = pile and self:_pile_items(pile, created.resref) or {}
-    pending.pile_pointer = pile and pile.pointer or nil
     return nil, "DELIVERY_SETTLING"
 end
 
@@ -2535,10 +2408,8 @@ function Adapter:settle_parked(request)
             return receipt
         end
         if reason ~= "OWNER_MISSING" or not self:_gone(endpoint) then return nil, reason end
-        -- At a party member's feet (Adapter:_inspect_party_ground).
-        if self:_count_piles(reward.resref) == counts.held + counts.piles + 1 then
-            receipt.arrived, receipt.holder = 1, "ground"
-        end
+        -- Container or ground pile is missing from its area: item is lost.
+        receipt.lost = 1
         return receipt
     end
     -- An unusable recipient is still the one it was: dead, or a familiar.
@@ -2558,6 +2429,8 @@ function Adapter:settle_parked(request)
     if reason == "OWNER_MISSING" and self:_gone(endpoint) then
         if self:_count_piles(reward.resref) == counts.held + counts.piles + 1 then
             receipt.arrived, receipt.holder = 1, "ground"
+        else
+            receipt.lost = 1
         end
         return receipt
     end
@@ -2601,98 +2474,6 @@ function Adapter:_parked_at(endpoint, reward)
     return key ~= nil and self.parked[key .. "|" .. reward.resref] == true
 end
 
-function Adapter:_held(request)
-    local held = type(request) == "table" and self.held[request.index]
-    if not held then return nil, "HELD_RELOAD_UNPROVEN" end
-    for _, key in ipairs({ "session", "revision", "nonce", "source_id", "target_id" }) do
-        if request[key] ~= held[key] then return nil, "HELD_BINDING_MISMATCH" end
-    end
-    if request.kind ~= "verify-held-drop" or request.mode ~= "observe-only" or
-        not same(payload(request.payload), held.reward) then return nil, "HELD_BINDING_MISMATCH" end
-    return held
-end
-
--- Only the controlled fixture may use this snapshot to begin a death trace.
--- It is not proof against unobserved remove/recreate at a recycled address.
-function Adapter:held_binding(request)
-    local held, reason = self:_held(request)
-    if not held then return nil, reason end
-    local owner; owner, reason = self:_resolve(held.endpoint, "target")
-    if not owner then return nil, reason end
-    if owner.id ~= held.owner_id or owner.pointer ~= held.owner_pointer then return nil, "OWNER_CHANGED" end
-    if creature_conflict(self:_queue(), owner.id, self.source_resrefs) then return nil, "HELD_QUEUE_CONFLICT" end
-    local tracked, tracked_count = {}, 0
-    for _, binding in pairs(self.held) do
-        if binding.owner_id == held.owner_id and binding.owner_pointer == held.owner_pointer and
-            binding.payload.resref == held.payload.resref then
-            if tracked[binding.item_pointer] then return nil, "HELD_INSTANCE_CHANGED" end
-            tracked[binding.item_pointer] = binding
-            tracked_count = tracked_count + 1
-        end
-    end
-    local matches, found = 0, nil
-    for _, item in ipairs(self:_items(owner, true)) do
-        if item.payload.resref == held.payload.resref then
-            matches = matches + 1
-            local binding = tracked[item.pointer]
-            if not binding or item.slot ~= binding.slot or not same(item.payload, binding.payload) then
-                return nil, "HELD_INSTANCE_CHANGED"
-            end
-            tracked[item.pointer] = nil
-            if item.pointer == held.item_pointer then found = item end
-        end
-    end
-    if not found or matches ~= tracked_count or next(tracked) then return nil, "HELD_INSTANCE_CHANGED" end
-    return { owner_pointer=held.owner_pointer, original_item_pointer=held.item_pointer,
-        slot=held.slot, payload=payload(held.payload) }
-end
-
--- Revalidate a stopped trace's exact heap copy in this known walkable fixture.
--- Pointers from the trace are compared with live objects; never dereferenced.
-function Adapter:verify_held_drop(request, candidate)
-    local held, reason = self:_held(request)
-    if not held then return nil, reason end
-    if type(candidate) ~= "table" or candidate.owner_pointer ~= held.owner_pointer or
-        candidate.original_item_pointer ~= held.item_pointer or candidate.slot ~= held.slot then
-        return nil, "DROP_BINDING_MISMATCH"
-    end
-    local owner, unavailable, corpse = self:_resolve(held.endpoint, "target")
-    if owner or unavailable ~= "TARGET_NOT_ALIVE" or not corpse or
-        corpse.id ~= held.owner_id or corpse.pointer ~= held.owner_pointer then return nil, "DROP_OWNER_UNPROVEN" end
-    local api, area = self.api, self.api.EEex_Area_GetVisible()
-    if not area or text(area.m_resref) ~= "bg2600" then return nil, "AREA_UNAVAILABLE" end
-    if type(api.EEex_Sprite_GetInPortrait) ~= "function" then return nil, "PARTY_SCAN_UNAVAILABLE" end
-    local seen, matches, original_occurrences, found = {}, 0, 0, nil
-    local function scan(object, id, party)
-        if not object then return end
-        local ptr = pointer(api, object)
-        if seen[ptr] then return end
-        seen[ptr] = true
-        local sprite = api.EEex_GameObject_IsSprite(object, true)
-        if not sprite and not object.m_lstItems then return end
-        for _, item in ipairs(self:_items({object=object}, sprite)) do
-            if item.pointer == held.item_pointer then original_occurrences = original_occurrences + 1 end
-            if item.pointer == candidate.new_item_pointer then
-                matches = matches + 1
-                if not party and not sprite and object.m_containerType == 4 and
-                    ptr == candidate.container_pointer and same(item.payload, held.payload) then found = id end
-            end
-        end
-    end
-    for index = 0, 5 do scan(api.EEex_Sprite_GetInPortrait(index), nil, true) end
-    for _, field in ipairs(lists) do
-        assert(area[field], "NATIVE_AREA_LIST_MISSING")
-        api.EEex_Utility_IterateCPtrList(area[field], function(id)
-            local object = api.EEex_GameObject_Get(id)
-            if object then scan(api.EEex_GameObject_CastUserType(object), id, false) end
-        end)
-    end
-    if matches ~= 1 or original_occurrences ~= 0 or not found then
-        return nil, "DROP_GROUND_INSTANCE_UNPROVEN"
-    end
-    if creature_conflict(self:_queue(), found, self.source_resrefs) then return nil, "DROP_QUEUE_CONFLICT" end
-    return true
-end
 function Adapter:_supported(item) return Native.supported(self.api, item) end
 
 function Adapter:diagnostics()
@@ -2711,9 +2492,8 @@ function Adapter:diagnostics()
             created_slot = self.pending.created_slot, queued = self.pending.queued,
             pinned_tick = self.pending.pinned_tick, empty = self.pending.empty,
             ground = self.pending.ground, pile_pointer = self.pending.pile_pointer,
-            notice = self.pending.notice, dead_tick = self.pending.dead_tick, found = self.pending.found,
-            gone_tick = self.pending.gone_tick, left = self.pending.left, scan_tick = self.pending.scan_tick,
-            lost_tick = self.pending.lost_tick }
+            dead_tick = self.pending.dead_tick, found = self.pending.found,
+            gone_tick = self.pending.gone_tick, left = self.pending.left, scan_tick = self.pending.scan_tick }
     end
     for _, kind in ipairs({ "sources", "targets" }) do
         for id, endpoint in pairs(self[kind]) do
@@ -2755,7 +2535,7 @@ end
 
 function Adapter:destroy()
     self.pending, self.tick, self.last_error = nil, nil, nil
-    self.reservations, self.attempted, self.held, self.container_latched = {}, {}, {}, {}
+    self.reservations, self.attempted, self.container_latched = {}, {}, {}
     self.placed, self.owed_handovers, self.handover_retry, self.unmarked = {}, {}, nil, {}
 end
 

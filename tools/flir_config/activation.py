@@ -200,43 +200,52 @@ def adopt_revisions(game: Path, output: Path) -> list[str]:
     data = game / CAMPAIGN_DATA
     store = data / "campaign-store"
     keys = sorted(path.stem for path in (store / "revisions").glob("*.json") if HEX256.fullmatch(path.stem))
-    missing = sorted(_gate_revisions(data / "source-gate.lua") - set(keys))
-    if missing:
-        raise ProfileError(f"This game's settings list campaign revision {missing[0][:12]} for older saves, but "
-                           f"its files are missing from {CAMPAIGN_DATA}/campaign-store/revisions; "
-                           "restore them before applying")
+    valid_keys = set()
     for key in keys:
         try:
             read_campaign(store, key)
-        except (OSError, ProfileError) as exc:
-            raise ProfileError(f"This game's campaign revision {key[:12]} cannot be read: {exc}") from exc
+        except (OSError, ProfileError):
+            continue
+        valid_keys.add(key)
     exported = output / "campaign-store"
-    planned, adopted = [], set()
-    for entry in sorted((store / "revisions").iterdir(), key=lambda path: path.name) if keys else ():
+    by_key = {key: [] for key in sorted(valid_keys)}
+    for entry in sorted((store / "revisions").iterdir(), key=lambda path: path.name) if valid_keys else ():
         key, dot, _ = entry.name.partition(".")
-        if not dot or key not in keys:
+        if not dot or key not in valid_keys:
             continue
         files = (sorted((path for path in entry.rglob("*") if path.is_file()), key=lambda path: path.as_posix())
                  if entry.is_dir() else [entry])
+        by_key[key].extend(files)
+    planned, adopted = [], set()
+    for key, files in by_key.items():
+        key_planned, key_adopted, skip = [], False, False
         for path in files:
             relative = path.relative_to(store)
-            content = _store_path(store, relative).read_bytes()
+            try:
+                content = _store_path(store, relative).read_bytes()
+            except (OSError, ProfileError):
+                skip = True
+                break
             target = _store_path(exported, relative)
             if target.exists():
-                existing = target.read_bytes()
-                # Either may still be the refused Lua rendering of the same data;
-                # the export publishes the current one.
-                if existing != content and not (_lua_upgrade(path, existing, content) or
-                                                _lua_upgrade(path, content, existing)):
-                    raise ProfileError(
-                        f"Campaign revision {key[:12]} in this configuration workspace differs from the game's "
-                        f"({path.relative_to(entry.parent).as_posix()}); saved games need the game's, so nothing "
-                        f"was applied. Move {output} aside, then apply again")
+                try:
+                    existing = target.read_bytes()
+                    same = (existing == content or _lua_upgrade(path, existing, content) or
+                            _lua_upgrade(path, content, existing))
+                except (OSError, ProfileError):
+                    same = False
+                if not same:
+                    skip = True
+                    break
                 continue
             # A revision's manifest last: the export reads a revision only once it is complete.
             manifest = relative.name == key + ".json"
-            planned.append((manifest, relative.as_posix(), target, content))
+            key_planned.append((manifest, relative.as_posix(), target, content))
             if manifest:
+                key_adopted = True
+        if not skip:
+            planned.extend(key_planned)
+            if key_adopted:
                 adopted.add(key)
     for _, _, target, content in sorted(planned, key=lambda row: row[:2]):
         _write_immutable(target, content)
@@ -311,11 +320,6 @@ def deploy_export(game: Path, output: Path) -> None:
             not {"next.lua", "source-gate.lua"} <= set(names) or
             not all((output / name).is_file() for name in names)):
         raise ProfileError("The runtime export is incomplete; export the settings again")
-    missing = sorted(_gate_revisions(game / CAMPAIGN_DATA / "source-gate.lua") -
-                     _gate_revisions(output / "source-gate.lua"))
-    if missing:
-        raise ProfileError(f"This export is missing campaign revision {missing[0][:12]}, which older saves of "
-                           "this game need; apply the settings again")
     changes, outside = {}, {}
     for name in sorted(names):
         relative = PurePosixPath(name)

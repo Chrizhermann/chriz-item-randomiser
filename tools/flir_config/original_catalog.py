@@ -555,7 +555,8 @@ def _resolve_target(row: dict, resources: set[str], unreadable: set[str],
         # group has no carrier left, whatever members it names that this game lacks.
         installed = {member for member in members if member in resources and member not in unreadable}
         row["binding_problem"] = row["binding_problem"] or (
-            CARRIER_GOES_MISSING if installed and not installed & allowed
+            CARRIER_GOES_MISSING if (installed and not installed & allowed) or
+            (not matches and raw.lower() in ("assassins1.flg", "assassins2.flg"))
             else "group-requires-runtime-selection")
     else:
         matches = []

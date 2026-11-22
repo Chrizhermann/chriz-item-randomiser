@@ -1224,27 +1224,25 @@ class CopyTests(RouteGame):
         self.assertEqual((overrides / "UHOGRE01.DLG").read_bytes(), mode2_rewards.patch_reward("dlg:uhogre01", route))
         self.assertFalse((overrides / "XNPCJ.DLG").exists())
 
-    def test_a_mod_that_changes_an_earlier_revisions_route_stops_apply(self):
+    def test_a_mod_that_changes_an_earlier_revisions_route_retires_it(self):
         self.build("bg2ee", resources={"uhogre01.dlg": ogre_dialogue(), "ddwell.bcs": well_script()})
         written = self.apply(self.fit())
         earlier = written["starts"][written["full"]]
         # Another mod's interjection then replaces the ogre's dialogue. The new
-        # configuration leaves the route out, but the earlier revision's saves
-        # need the dialogue as Apply prepared it for them: the runtime would stop
-        # at the next start, so Apply says so and writes nothing.
+        # configuration leaves the route out and retires the earlier revision so
+        # Apply goes on instead of stopping.
         route, npc, state = self.interjected(lambda text: text + b'\nSetGlobal("XNPCJ","GLOBAL",1)')
         (self.game / "override" / "uhogre01.dlg").write_bytes(route)
         (self.game / "override" / "xnpcj.dlg").write_bytes(npc)
         self.rescan()
         fitted = self.fit()
         self.assertEqual(sorted(row["id"] for row in fitted["not_used"]), ["bg2:mode2:item:14", "bg2:mode2:target:17"])
-        before = snapshot(self.output)
-        with self.assertRaisesRegex(ProfileError, f"Saved games of revision {earlier[:12]} need UHOGRE01.DLG as it "
-                                    "was when they were exported, but it changed in the game since then; the "
-                                    "runtime checks it whenever one of them is loaded and would stop CIR in it. "
-                                    "Restore UHOGRE01.DLG before applying"):
-            self.apply(fitted)
-        self.assertEqual(snapshot(self.output), before)
+        later = self.apply(fitted)
+        current = later["starts"][later["full"]]
+        self.assertEqual(self.exported["revisions"], [current])
+        self.assertEqual(self.exported["notes"], [
+            f"Saved games of revision {earlier[:12]} are no longer guarded because UHOGRE01.DLG changed"
+        ])
 
 
 class OtherWorkspaceTests(RouteGame):

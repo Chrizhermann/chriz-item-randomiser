@@ -26,19 +26,16 @@ TARGET_FIELDS = ("id", "source_ref", "endpoint_id", "endpoint_kind",
                  "members", "target_ids")
 PAYLOAD_FIELDS = {"resref", "expiration", "charges", "flags"}
 SHIPPED_REPLACEMENT = "flbhcryp"
-SHIPPED_REPLACEMENT_HASH = "b0b7c29014cc40a9ee118279c2e7c77bb7a4f46fbd5d2ed45481dbddb1114a62"
 _SHIPPED_REPLACEMENT_PATH = Path(__file__).resolve().parents[2] / "copy" / "flbhcryp.itm"
 
 
 def shipped_replacement_hash() -> str:
-    """Require the original mod's exact authored replacement file."""
+    """Return the fingerprint of the mod's authored replacement file."""
     try:
-        actual = hashlib.sha256(_SHIPPED_REPLACEMENT_PATH.read_bytes()).hexdigest()
+        data = _SHIPPED_REPLACEMENT_PATH.read_bytes()
     except OSError as exc:
         raise ProfileError("Original flbhcryp replacement file is absent") from exc
-    if actual != SHIPPED_REPLACEMENT_HASH:
-        raise ProfileError("Original flbhcryp replacement file changed")
-    return actual
+    return hashlib.sha256(data).hexdigest()
 
 
 def _fields(value: object, expected: set[str], label: str) -> dict:

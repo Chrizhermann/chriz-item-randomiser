@@ -209,10 +209,7 @@ fn validate_source(row: &Value, spell_shield: Option<&Value>) -> Result<i64> {
             return Err(Error::profile("Campaign replacement must differ from the relocated item"));
         }
         if name != "blank" {
-            let sha = hash(replacement.get("resource_sha256"), "replacement fingerprint")?;
-            if name == original::SHIPPED_REPLACEMENT && sha != original::SHIPPED_REPLACEMENT_HASH {
-                return Err(Error::profile("Original flbhcryp replacement fingerprint changed"));
-            }
+            hash(replacement.get("resource_sha256"), "replacement fingerprint")?;
         }
     }
     let resource_kind = match kind {

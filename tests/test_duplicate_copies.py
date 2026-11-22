@@ -9,6 +9,7 @@ cannot be found exactly leaves its reward out with the reason.
 """
 
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -213,15 +214,23 @@ class DuplicateCopyTests(DuplicateGame, unittest.TestCase):
              "item": "ring26"}]
         self.assertEqual(plan["duplicates"], sorted(expected, key=lambda row: (row["source_id"], row["id"])))
 
-    def test_reward_whose_copies_differ_is_left_out(self):
+    def test_reward_whose_copies_differ_still_moves_primary_and_leaves_out_copy(self):
         self.patched(self.draft())
         generated = fit_original_configuration(self.catalog, self.world, "eet-original")
         source = self.record("are:area", "amul16")
-        self.assertEqual(generated["not_used"], [{
-            "id": "bg2-amul16", "row": "lists/items/base/bg1.2da:1", "kind": "reward",
-            "reason": f"FWJASSY.CRE holds Item Randomiser's second copy of AMUL16 in records that differ: {source}"}])
-        self.assertNotIn("amul16", json.dumps(generated["plan"]))
-        self.assertEqual(len(generated["plan"]["duplicates"]), 5)
+        self.assertEqual(generated["not_used"], [])
+        self.assertIn(source, json.dumps(generated["plan"]))
+        self.assertEqual(len(generated["plan"]["duplicates"]), 6)
+        store, output = self.root / "campaigns", self.root / "export"
+        revision = write_campaign(generated["profile"], self.catalog, self.world, generated["plan"], store)["revision"]
+        result = export_native(store, self.catalog, self.world, output, revision)
+        native = json.loads((output / "campaign-store" / "revisions" / f"{revision}.native.json").read_text(encoding="utf-8"))
+        self.assertIn(source, native["sources"])
+        self.assertNotIn("bg2:duplicate:10", {row["id"] for row in native["duplicates"]})
+        self.assertEqual(result["notes"], [
+            "Left out second-copy removal for bg2:duplicate:10: "
+            f"FWJASSY.CRE holds Item Randomiser's second copy of AMUL16 in records that differ: {source}"
+        ])
 
     def test_export_prepares_each_copy_and_its_holder(self):
         draft = self.draft(source_row("bg2-synth001", item="synth001", ident="x",
@@ -271,18 +280,30 @@ class DuplicateCopyTests(DuplicateGame, unittest.TestCase):
         self.assertEqual(sorted(row["id"] for row in plan["duplicates"]),
                          ["bg1:duplicate:4", "bg2:duplicate:10", "bg2:duplicate:12", "bg2:duplicate:27"])
 
-    def test_unreadable_holder_leaves_its_rewards_out(self):
+    def test_unreadable_holder_keeps_primary_rewards_and_leaves_out_copies(self):
         (self.override / "bernard.sto").write_bytes(
             b"STORV1.1" + bytes(make_sto([(reward("XBOW06"), 1, 0)]))[8:])
         self.scan()
         self.patched(self.draft())
         generated = fit_original_configuration(self.catalog, self.world, "eet-original")
-        reasons = {row["id"]: row["reason"] for row in generated["not_used"]}
+        self.assertEqual(generated["not_used"], [])
+        store, output = self.root / "campaigns", self.root / "export"
+        revision = write_campaign(generated["profile"], self.catalog, self.world, generated["plan"], store)["revision"]
+        result = export_native(store, self.catalog, self.world, output, revision)
+        native = json.loads((output / "campaign-store" / "revisions" / f"{revision}.native.json").read_text(encoding="utf-8"))
         for item in ("xbow06", "sw1h53"):
-            self.assertEqual(reasons[f"bg2-{item}"],
-                             f"BERNARD.STO cannot be read, so Item Randomiser's second copy of {item.upper()} "
-                             f"there cannot be found: {self.record('are:area', item)}")
-        self.assertNotIn("sto:bernard", json.dumps(generated["plan"]))
+            self.assertIn(self.record("are:area", item), native["sources"])
+        copy_ids = {row["id"] for row in native["duplicates"]}
+        self.assertNotIn("bg2:duplicate:3", copy_ids)
+        self.assertNotIn("bg2:duplicate:12", copy_ids)
+        self.assertEqual(result["notes"], [
+            "Left out second-copy removal for bg2:duplicate:10: "
+            f"FWJASSY.CRE holds Item Randomiser's second copy of AMUL16 in records that differ: {self.record('are:area', 'amul16')}",
+            "Left out second-copy removal for bg2:duplicate:12: "
+            f"BERNARD.STO cannot be read, so Item Randomiser's second copy of SW1H53 there cannot be found: {self.record('are:area', 'sw1h53')}",
+            "Left out second-copy removal for bg2:duplicate:3: "
+            f"BERNARD.STO cannot be read, so Item Randomiser's second copy of XBOW06 there cannot be found: {self.record('are:area', 'xbow06')}",
+        ])
 
     def test_record_a_reward_moves_is_not_also_a_copy(self):
         # Another row moves the shop's own crossbow.
@@ -290,14 +311,35 @@ class DuplicateCopyTests(DuplicateGame, unittest.TestCase):
                            source_ids=[self.record("sto:bernard", "xbow06")])
         self.patched(self.draft({**mover, "campaign": "bg2"}))
         generated = fit_original_configuration(self.catalog, self.world, "eet-original")
-        reasons = {row["id"]: row["reason"] for row in generated["not_used"]}
-        self.assertEqual(reasons["bg2-xbow06"],
-                         "BERNARD.STO's XBOW06 moves as a reward of its own, so it cannot also be the second "
-                         f"copy of another: {self.record('are:area', 'xbow06')}")
-        native, *_ = self.exported(generated)
-        # The shop keeps its other copy and its moved crossbow in one rewrite.
+        self.assertEqual(generated["not_used"], [])
+        store, output = self.root / "campaigns", self.root / "export"
+        revision = write_campaign(generated["profile"], self.catalog, self.world, generated["plan"], store)["revision"]
+        result = export_native(store, self.catalog, self.world, output, revision)
+        native = json.loads((output / "campaign-store" / "revisions" / f"{revision}.native.json").read_text(encoding="utf-8"))
+        self.assertIn(self.record("are:area", "xbow06"), native["sources"])
         self.assertEqual(native["sources"][self.record("sto:bernard", "xbow06")]["multiple_stock"], True)
         self.assertIn("bg2:duplicate:12", {row["id"] for row in native["duplicates"]})
+        self.assertNotIn("bg2:duplicate:3", {row["id"] for row in native["duplicates"]})
+        self.assertIn(
+            "Left out second-copy removal for bg2:duplicate:3: BERNARD.STO's XBOW06 moves as a reward of its own, "
+            f"so it cannot also be the second copy of another: {self.record('are:area', 'xbow06')}",
+            result["notes"],
+        )
+
+    def test_modified_replacement_item_still_exports(self):
+        draft = self.draft(source_row("bg2-synth001", item="synth001", ident="x",
+                                      source_ids=[self.record("cre:sahpr2", "synth001")]))
+        self.patched(draft)
+        generated = fit_original_configuration(self.catalog, self.world, "eet-original")
+        store, output = self.root / "campaigns", self.root / "export"
+        revision = write_campaign(generated["profile"], self.catalog, self.world, generated["plan"], store)["revision"]
+        edited = bytearray(droppable())
+        edited[0x18] ^= 1
+        (self.override / "sper02.itm").write_bytes(edited)
+        self.scan()
+        export_native(store, self.catalog, self.world, output, revision)
+        native = json.loads((output / "campaign-store" / "revisions" / f"{revision}.native.json").read_text(encoding="utf-8"))
+        self.assertEqual(native["resource_hashes"]["SPER02.ITM"], hashlib.sha256(edited).hexdigest())
 
     def test_binding_accepts_only_the_copies_of_the_tables_and_the_scan(self):
         self.patched(self.draft())

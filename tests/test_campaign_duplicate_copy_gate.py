@@ -244,7 +244,7 @@ class ExportedCopyGateTests(DuplicateGame, unittest.TestCase):
                     index = self.index[member.binding.source_id]
                     self.assertEqual((member.index, member.copy.phase), (index, f"FLPR_S{index:04}"))
                     self.assertEqual(len(member.policy.fields), 19)
-                self.assertEqual(len(f.gate.members), 5)
+                self.assertEqual(len(f.gate.members), 6)
                 template = next(member for member in f.gate.members.values() if member.binding.id == source)
                 # The creature: the source leaves, the copy becomes the table's replacement.
                 group, positions = self.emulated(self.group(f, "cre"), {

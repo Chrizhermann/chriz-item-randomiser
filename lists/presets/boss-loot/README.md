@@ -80,3 +80,10 @@ Line ends are CRLF and trailing spaces are removed.
   Boots of Grounding `b17`, Davaeorn's Bracers to the Death `b18`, the Wand of
   Paralyzation from the pirate cave `b2a`). They are still randomised; only a kept
   item's home then also receives another item.
+- `assassins1.flg` (AR5000, Lamalha's gang) and `assassins2.flg` (AR4000, Molkar's
+  gang) were removed from `locations/base/bg1.2da` (2 rows) and
+  `locations/mode2/bg1.2da` (4 rows) because SCS component #7020 (*Improved
+  deployment for parties of assassins*) removes those static actors from AR5000 and
+  AR4000 and spawns them on travel maps instead. Consequently, the `mode2` items
+  `v1` (`leat03`), `v2` (`blun07`), and `v7` (`chan03`) are still randomised, while
+  losing those home pairings.

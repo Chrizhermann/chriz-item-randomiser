@@ -27,9 +27,7 @@ from .quest_rewards import QUESTS, quest_spec
 from .prepared import QUEST_CHANGES, applied, require_installed
 from .quest_options import (KANGAXX_RESOURCES, prepare_quest_options, patch_kangaxx_journal,
                             original_dialogue, original_crypt)
-from .spell_rewards import (SPELL, PAYLOAD as KEY_PAYLOAD, patch_key_spell,
-                            ORIGINAL_SHA256 as KEY_ORIGINAL_HASH,
-                            PATCHED_SHA256 as KEY_PATCHED_HASH)
+from .spell_rewards import SPELL, PAYLOAD as KEY_PAYLOAD, original_key_spell, patch_key_spell
 from .original_options import (SPELL_SHIELD_SOURCE, spell_shield_randomized, spell_shield_spec,
                                patch_spell_shield_stock)
 from .mode2_rewards import (SOURCE_REWARDS as MODE2_SOURCES, TARGET_REWARDS as MODE2_TARGETS,
@@ -128,12 +126,12 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
 
     def use(resource: str) -> None:
         readable(resource)
-        required.add(resource)
         kind, name = resource.split(":", 1)
         # The installer adds the mod's stand-in items with its other changes.
         _require(resource in index["resources"] or resource not in ("itm:flbhcryp", "itm:flrbelt1"),
                  f"Chriz Item Randomiser did not install {resource}; reinstall it, then rescan")
         _require(resource in index["resources"], f"Required reward resource is absent: {resource}")
+        required.add(resource)
         digest = index["resources"][resource]["sha256"]
         native["resource_hashes"][name.upper() + "." + kind.upper()] = digest
         return digest
@@ -184,6 +182,15 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
         if not routes:
             routes.append(reward_routes(catalog, world))
         return {"game": routes[0].game, "names": routes[0].names}
+
+    spell_hash = []
+
+    def key_spell_hash() -> str:
+        if not spell_hash:
+            with GameResources(Path(catalog["game_root"]), {"spl": RESOURCE_TYPES["spl"]}) as reader:
+                patched = patch_key_spell(reader.read("spl", "spin621"))
+            spell_hash.append(hashlib.sha256(patched).hexdigest())
+        return spell_hash[0]
 
     def require_treasury_names(identity: str, treasury: dict, script: str) -> None:
         # The treasury's script runs with every AI update of its container,
@@ -452,15 +459,14 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
             use(source["resource"]); use("itm:" + source["item"])
             return
         if source["kind"] == "authored-source" and source["resource"] == SPELL["resource"]:
-            _require(identity == "original-source:bg2:mode2:item:69" and record == KEY_PAYLOAD and
-                     selected["resource_sha256"] in (KEY_ORIGINAL_HASH, KEY_PATCHED_HASH),
+            _require(identity == "original-source:bg2:mode2:item:69" and record == KEY_PAYLOAD,
                      f"Deck of Many Things source differs from reviewed spell: {identity}")
+            use(source["resource"]); use("itm:" + source["item"])
             native["sources"][identity] = {
                 "kind": "guarded-script", "adapter_id": "spell-key-v1",
                 **{key: SPELL[key] for key in ("quest", "resource", "selected_global", "consumed_global")},
                 "payload": deepcopy(record), "identity": _digest({"source": selected})}
-            use(source["resource"]); use("itm:" + source["item"])
-            native["resource_hashes"]["SPIN621.SPL"] = KEY_PATCHED_HASH
+            native["resource_hashes"]["SPIN621.SPL"] = key_spell_hash()
             return
         if route is not None:
             spec = mode2_source_spec(route, **naming())
@@ -595,8 +601,7 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
                     if replacement:
                         endpoint["replacement"] = replacement["resref"]
                         if replacement["resref"] != "blank":
-                            _require(use("itm:" + replacement["resref"]) == replacement["resource_sha256"],
-                                     f"Replacement item changed: {identity}")
+                            use("itm:" + replacement["resref"])
                     native["sources"][identity] = endpoint
                     use(source["resource"]); use("itm:" + source["item"])
                     return
@@ -618,10 +623,7 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
             _require(21 <= record["slots"][0] <= 36 or replacement is not None,
                      f"Equipped creature source needs explicit replacement equipment (or blank): {identity}")
             if replacement and replacement["resref"] != "blank":
-                resource = "itm:" + replacement["resref"]
-                _require(use(resource) == replacement["resource_sha256"],
-                         f"Replacement item changed or is absent: {identity}")
-                use(resource)
+                use("itm:" + replacement["resref"])
             native["sources"][identity] = {
                 "kind": "guarded-creature", "area": area, "script_name": name,
                 "actor_index": selector["record_index"],
@@ -721,6 +723,11 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
         _require(kind != "cre" or "replacement" in copy or not concerns & {DANGLING_INVENTORY, INVALID_INVENTORY},
                  f"{label} has inventory slots that name no record, so its second copy of {named} cannot "
                  f"be removed: {identity}")
+        if "replacement" in copy:
+            replacement = copy["replacement"]
+            rep_resource = "itm:" + replacement["resref"]
+            readable(rep_resource)
+            _require(rep_resource in index["resources"], f"Replacement item is absent: {identity}")
         entry = {"id": copy["id"], "source_id": identity, "resource": holder, "resource_sha256": use(holder),
                  "record_indices": [row["record"]["record_index"] for row in records],
                  "payload": {key: payloads[0][key] for key in fields}}
@@ -728,8 +735,7 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
             entry["stock"] = {key: payloads[0][key] for key in stock}
         if "replacement" in copy:
             replacement = copy["replacement"]
-            _require(use("itm:" + replacement["resref"]) == replacement["resource_sha256"],
-                     f"Replacement item changed: {identity}")
+            use("itm:" + replacement["resref"])
             entry["replacement"] = replacement["resref"]
         if kind == "are":
             pristine.add(holder)
@@ -737,7 +743,13 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
         native["duplicates"].append(entry)
 
     for copy in copies or ():
-        attempt(copy["source_id"], compile_copy, copy)
+        if copy["source_id"] not in native["sources"]:
+            continue
+        try:
+            compile_copy(copy)
+        except ProfileError as exc:
+            if notes is not None:
+                notes.append(f"Left out second-copy removal for {copy['id']}: {exc}")
 
     # The Sahuagin treasury's place: its container and script (require_treasury_names).
     treasuries: dict[str, tuple[dict, str]] = {}
@@ -903,14 +915,14 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
                             "recipient_local": spec["recipient_local"], "identity": _digest({"target": selected})}
                     return
                 if target["resource"] == SPELL["resource"]:
-                    _require(identity == "original-target:bg2:mode2:target:70" and
-                             selected["resource_sha256"] in (KEY_ORIGINAL_HASH, KEY_PATCHED_HASH),
+                    _require(identity == "original-target:bg2:mode2:target:70",
                              f"Unreviewed spell recipient: {identity}")
+                    use(SPELL["resource"])
                     native["targets"][identity] = {
                         "kind": "quest", "area": "*", "resource": SPELL["resource"],
                         "event_global": SPELL["event_global"], "recipient_local": SPELL["recipient_local"],
                         "identity": _digest({"target": selected})}
-                    native["resource_hashes"]["SPIN621.SPL"] = KEY_PATCHED_HASH
+                    native["resource_hashes"]["SPIN621.SPL"] = key_spell_hash()
                     return
                 name = selector["target"].removesuffix(".bcs")
                 _require(name in QUESTS, f"Unreviewed original quest recipient: {identity}")
@@ -1023,7 +1035,6 @@ def _export_tlk(installed: bytes, prepared: Path) -> bytes:
     return previous
 
 
-_CHECKED = "the runtime checks it whenever one of them is loaded and would stop CIR in it"
 # The reward dialogues, by revision, whose staged patch Apply's newer one
 # supersedes (_superseding); M_FLPR.lua reads it.
 SUPERSEDED = "superseded.lua"
@@ -1179,12 +1190,20 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
         _require(main is None, "A main start needs campaign start revisions")
         selected = read_campaign(store, revision)
         selected_starts = {None: selected}
+    selected_keys = {manifest["revision"] for manifest in selected_starts.values()}
     exported = output / "campaign-store"
-    manifests = {p.stem: read_campaign(exported, p.stem)
-                 for p in (exported / "revisions").glob("*.json") if HEX256.fullmatch(p.stem)}
+    notes, kept = [], set()
+    manifests = {}
+    for p in (exported / "revisions").glob("*.json"):
+        if not HEX256.fullmatch(p.stem) or p.stem in selected_keys:
+            continue
+        try:
+            manifests[p.stem] = read_campaign(exported, p.stem)
+        except (OSError, ProfileError):
+            notes.append(f"Saved games of revision {p.stem[:12]} are no longer guarded because "
+                         "its stored files could not be read")
     for manifest in selected_starts.values():
         manifests[manifest["revision"]] = manifest
-    selected_keys = {manifest["revision"] for manifest in selected_starts.values()}
     stored = {key for key in manifests if key not in selected_keys and
               (exported / "revisions" / f"{key}.native.json").is_file()}
     pending, required, pristine, compiled = {}, set(), set(), {}
@@ -1193,7 +1212,19 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
     routed_by, quests_by = {}, {}
     # The data of each pending Lua artifact, for the refused rendering it replaces.
     lua_values = {}
-    notes, kept = [], set()
+
+    def retire(key: str, why: str) -> None:
+        manifests.pop(key, None)
+        stored.discard(key)
+        kept.discard(key)
+        compiled.pop(key, None)
+        prefix = f"campaign-store/revisions/{key}."
+        for relative in [name for name in pending if name.startswith(prefix)]:
+            del pending[relative]
+            lua_values.pop(relative, None)
+        keep_prefix = f"Saved games of revision {key[:12]} keep "
+        notes[:] = [note for note in notes if not note.startswith(keep_prefix)]
+        notes.append(f"Saved games of revision {key[:12]} are no longer guarded because {why}")
     for key, manifest in sorted(manifests.items()):
         problems = {} if key in stored else None
         routed_by[key], quests_by[key] = set(), set()
@@ -1239,7 +1270,10 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
                 if recover:
                     own_patch = hashlib.sha256(recover(data)).hexdigest() == expected_hash
                 if resource == SPELL["resource"]:
-                    own_patch = expected_hash == KEY_ORIGINAL_HASH and actual_hash == KEY_PATCHED_HASH
+                    try:
+                        own_patch = hashlib.sha256(original_key_spell(data)).hexdigest() == expected_hash
+                    except ProfileError:
+                        own_patch = False
                 # A reward route is recognised again from these bytes below;
                 # the scan holds nothing else that depends on them.
                 if resource in MODE2_RESOURCES:
@@ -1273,8 +1307,13 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
         # What the runtime finds in override for the guarded scripts of the
         # revisions exported before; checked below for those that are kept.
         live = {}
-        for key in sorted(stored):
-            for resource, _, _ in _staged_scripts(key, manifests[key], _stored_native(exported, key)):
+        for key in list(sorted(stored)):
+            try:
+                scripts = _staged_scripts(key, manifests[key], _stored_native(exported, key))
+            except (OSError, ValueError, KeyError, TypeError, ProfileError):
+                retire(key, "its stored files could not be read")
+                continue
+            for resource, _, _ in scripts:
                 kind, name = resource.split(":", 1)
                 live[resource] = (reader.read(kind, name) if name in reader.names(kind) and
                                   reader.origin(kind, name) == "override" else None)
@@ -1490,65 +1529,75 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
 
     # Where the game changed so that a revision exported earlier would now get
     # other files, its saves keep the files they were exported with.
-    for key in sorted(stored - kept):
+    for key in list(sorted(stored - kept)):
         prefix = f"campaign-store/revisions/{key}."
         own = [relative for relative in pending if relative.startswith(prefix)]
         if not any(changed(relative) for relative in own):
             continue
+        try:
+            before = _stored_native(exported, key)
+        except (OSError, ValueError, ProfileError):
+            retire(key, "its stored files could not be read")
+            continue
         kept.add(key)
         for relative in own:
             del pending[relative]
-        before = _stored_native(exported, key)
         hashes = before.get("resource_hashes", {}), compiled[key]["resource_hashes"]
-        changed = sorted(name for name in {*hashes[0], *hashes[1]} if hashes[0].get(name) != hashes[1].get(name))
+        changed_names = sorted(name for name in {*hashes[0], *hashes[1]} if hashes[0].get(name) != hashes[1].get(name))
         notes.append(f"Saved games of revision {key[:12]} keep the settings exported earlier, although "
-                     f"{', '.join(changed) or 'game files they use'} changed since then")
+                     f"{', '.join(changed_names) or 'game files they use'} changed since then")
     # When one of its games is loaded, the runtime checks a revision: the
     # staged bytes of its guarded scripts against the game's override files,
     # and the area each guarded area source recorded against the shared
-    # pristine copy. A kept revision that would fail there would stop CIR in
-    # each of its games, so Apply refuses instead.
+    # pristine copy. A kept revision that would fail there is retired with a
+    # note so Apply goes on instead of stopping on stale saves.
     # Where Apply's newer patch of a reward dialogue supersedes the one a kept
     # revision staged, its saves read Apply's (_superseding): it lists them,
     # by revision, and keeps that version beside them (_applied_script).
     superseded = {}
-    for key in sorted(kept):
-        before = _stored_native(exported, key)
-        # (file, as the game has it, as Apply would leave it, as the revision
-        # needs it, the installer's and Apply's versions that also meet a
-        # quest script's need, and Apply's patch of a reward dialogue that
-        # supersedes the staged one)
-        needed = []
-        for resource, staged, quest in _staged_scripts(key, manifests[key], before):
-            filename = _filename(resource)
-            extended = tuple(pending.get(name) for name in _extended_scripts(resource)) if quest else (None, None)
-            installed = pending.get("resource-overrides/" + filename, live.get(resource))
-            expected = _store_path(output, Path(staged)).read_bytes()
-            newer = None if quest else _superseding(resource, installed, expected, before, naming)
-            needed.append((filename, live.get(resource), installed, expected, extended, (resource, newer)))
-        for area in sorted(_gate_areas(before)):
-            # The pristine copy is the game's area as Apply prepares it now.
-            copy = pending.get(area + ".pristine.are")
-            if copy is None and _store_path(output, Path(area + ".pristine.are")).is_file():
-                copy = _store_path(output, Path(area + ".pristine.are")).read_bytes()
-            digest = copy and hashlib.sha256(copy).hexdigest()
-            needed.append((area + ".ARE", digest, digest, before["resource_hashes"].get(area + ".ARE"), (None, None),
-                           (None, None)))
-        for filename, current, installed, expected, (base, extended), (resource, newer) in needed:
+    for key in list(sorted(kept)):
+        try:
+            before = _stored_native(exported, key)
+            # (file, as the game has it, as Apply would leave it, as the revision
+            # needs it, the installer's and Apply's versions that also meet a
+            # quest script's need, and Apply's patch of a reward dialogue that
+            # supersedes the staged one)
+            needed = []
+            for resource, staged, quest in _staged_scripts(key, manifests[key], before):
+                filename = _filename(resource)
+                extended = tuple(pending.get(name) for name in _extended_scripts(resource)) if quest else (None, None)
+                installed = pending.get("resource-overrides/" + filename, live.get(resource))
+                expected = _store_path(output, Path(staged)).read_bytes()
+                newer = None if quest else _superseding(resource, installed, expected, before, naming)
+                needed.append((filename, live.get(resource), installed, expected, extended, (resource, newer)))
+            for area in sorted(_gate_areas(before)):
+                # The pristine copy is the game's area as Apply prepares it now.
+                copy = pending.get(area + ".pristine.are")
+                if copy is None and _store_path(output, Path(area + ".pristine.are")).is_file():
+                    copy = _store_path(output, Path(area + ".pristine.are")).read_bytes()
+                digest = copy and hashlib.sha256(copy).hexdigest()
+                needed.append((area + ".ARE", digest, digest, before["resource_hashes"].get(area + ".ARE"),
+                               (None, None), (None, None)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, ProfileError):
+            retire(key, "its stored files could not be read")
+            continue
+        key_superseded, retired = [], False
+        for filename, _current, installed, expected, (base, extended), (resource, newer) in needed:
             def meets(version, expected=expected, base=base, extended=extended, newer=newer):
                 return (version == expected or (base is not None and base == expected and version == extended) or
                         (newer is not None and version == newer))
-            if not meets(current):
-                change = f"it changed in the game since then; {_CHECKED}. Restore {filename} before applying"
-            else:
-                change = f"Apply would now replace it with another version; {_CHECKED}"
-            _require(meets(installed), f"Saved games of revision {key[:12]} need {filename} as it was when "
-                                       f"they were exported, but {change}")
+            if not meets(installed):
+                retire(key, f"{filename} changed")
+                retired = True
+                break
             if newer is not None:
+                key_superseded.append((resource, newer))
+        if not retired:
+            for resource, newer in key_superseded:
                 superseded.setdefault(key, set()).add(resource)
                 pending[_applied_script(resource)] = newer
     # Only then: one that an earlier Apply left in the game names only
-    # revisions whose saves it checked, and the runtime still compares the
+    # revisions whose saves it kept, and the runtime still compares the
     # game's file with the version kept beside it.
     if superseded:
         pending[SUPERSEDED] = _render_lua({key: sorted(resources) for key, resources in sorted(superseded.items())})
@@ -1562,15 +1611,19 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
             # update them without altering any campaign's assignments.
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-    revisions = sorted(manifests)
     listed = set(pending)
-    for key in kept:
+    for key in list(sorted(kept)):
         # Its files stay as they were exported: list them, and read its gate.
-        compiled[key] = _stored_native(exported, key)
+        try:
+            compiled[key] = _stored_native(exported, key)
+        except (OSError, ValueError, ProfileError):
+            retire(key, "its stored files could not be read")
+            continue
         for path in (exported / "revisions").iterdir():
             if path.name.startswith(key + "."):
                 files = [path] if path.is_file() else [inner for inner in path.rglob("*") if inner.is_file()]
                 listed.update(inner.relative_to(output).as_posix() for inner in files)
+    revisions = sorted(manifests)
     guarded_revisions = [key for key in revisions if "source_gate" in compiled[key] or "spell_shield" in compiled[key]]
     _store_path(output, Path("source-gate.lua")).write_bytes(_render_lua(guarded_revisions))
     if starts is None:

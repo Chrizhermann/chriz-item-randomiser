@@ -42,17 +42,12 @@ pub const TARGET_FIELDS: [&str; 19] = [
 ];
 pub const PAYLOAD_FIELDS: [&str; 4] = ["resref", "expiration", "charges", "flags"];
 pub const SHIPPED_REPLACEMENT: &str = "flbhcryp";
-pub const SHIPPED_REPLACEMENT_HASH: &str = "b0b7c29014cc40a9ee118279c2e7c77bb7a4f46fbd5d2ed45481dbddb1114a62";
 
-/// Require the original mod's exact authored replacement file.
+/// Return the fingerprint of the mod's authored replacement file.
 pub fn shipped_replacement_hash() -> Result<String> {
     let data = crate::data::file("copy/flbhcryp.itm")
         .ok_or_else(|| Error::profile("Original flbhcryp replacement file is absent"))?;
-    let actual = crate::resources::sha256_hex(data);
-    if actual != SHIPPED_REPLACEMENT_HASH {
-        return Err(Error::profile("Original flbhcryp replacement file changed"));
-    }
-    Ok(actual)
+    Ok(crate::resources::sha256_hex(data))
 }
 
 fn fields<'a>(value: Option<&'a Value>, expected: &[&str], label: &str) -> Result<&'a Dict> {

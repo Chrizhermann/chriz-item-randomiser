@@ -165,23 +165,6 @@ local function complete_held(f, index)
         source_id=command.source_id, target_id=command.target_id, payload=clone(command.payload), token={}}
     return request, receipt, command
 end
-local function dropped(N)
-    local f = setup(N)
-    local request = complete_held(f, 1)
-    local binding = assert(f.adapter:held_binding(request))
-    f.creature.alive = false
-    f.creature.slots[binding.slot] = nil
-    f.ground_item = f.item("FLPRI1", 1801)
-    f.ground = {address=701, sprite=false, m_containerType=4, m_lstItems={f.ground_item},
-        m_scriptName={get=function() return "GROUND" end}}
-    f.objects[4] = f.ground; f.area.m_lVertSortBack = {4}
-    f.party = {}
-    f.api.EEex_Sprite_GetInPortrait = function(index) return f.party[index] end
-    local candidate = {owner_pointer=binding.owner_pointer, original_item_pointer=binding.original_item_pointer,
-        slot=binding.slot, new_item_pointer=tostring(f.ground_item.address),
-        container_pointer=tostring(f.ground.address), payload=clone(binding.payload)}
-    return f, request, candidate
-end
 local function two_same_resref_held(N)
     local f = setup(N)
     f.source2.slots[21] = f.item("FLPRI1", 302)
@@ -308,12 +291,7 @@ function cases.same_resref_originals_deliver_sequentially_as_distinct_held_insta
     assert(receipt1.slot == 18 and receipt2.slot == 19)
     assert(receipt1.source_id ~= receipt2.source_id and receipt1.payload.resref == "flpri1" and
         receipt2.payload.resref == "flpri1")
-    local binding1 = assert(read_only(f, function() return f.adapter:held_binding(first) end))
-    local binding2 = assert(read_only(f, function() return f.adapter:held_binding(second) end))
-    assert(binding1.slot == 18 and binding2.slot == 19 and
-        binding1.original_item_pointer == tostring(f.creature.slots[18].address) and
-        binding2.original_item_pointer == tostring(f.creature.slots[19].address) and
-        binding1.original_item_pointer ~= binding2.original_item_pointer)
+    assert(f.creature.slots[18].address ~= f.creature.slots[19].address)
     assert(f.creature.slots[18].cResRef:get() == "FLPRI1" and
         f.creature.slots[19].cResRef:get() == "FLPRI1")
     unrelated_intact(f)
@@ -350,7 +328,7 @@ function cases.a_creature_target_that_joined_the_party_gets_its_reward(N)
     f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
     f.boundary(); local receipt = assert(a:observe(command))
     assert(receipt.holder == "party" and receipt.lootable == 1 and receipt.held == nil and receipt.slot == 18)
-    assert(f.creature.slots[18].cResRef:get() == "FLPRI1" and a.held[command.index] == nil)
+    assert(f.creature.slots[18].cResRef:get() == "FLPRI1")
     unrelated_intact(f)
 end
 function cases.a_living_namesake_makes_the_target_ambiguous_a_corpse_does_not(N)
@@ -503,7 +481,7 @@ function cases.a_stackable_reward_merges_into_its_creatures_stack_of_its_name(N)
         f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
         f.boundary(); local receipt = assert(a:observe(command))
         assert(receipt.held == 1 and receipt.holder == "creature" and receipt.slot == 18 and receipt.lootable == 0)
-        assert(f.creature.slots[18] == stack and stack.m_useCount1 == 3 and a.held[command.index] == nil)
+        assert(f.creature.slots[18] == stack and stack.m_useCount1 == 3)
         unrelated_intact(f)
     end
 end
@@ -516,7 +494,6 @@ function cases.a_stack_in_a_later_slot_or_without_room_leaves_the_reward_its_own
         f.boundary(); local receipt = assert(a:observe(command))
         local slot = variant == "later" and 18 or 19
         assert(receipt.held == 1 and receipt.slot == slot and f.creature.slots[slot].cResRef:get() == "FLPRI1", variant)
-        assert(a.held[command.index].slot == slot, variant)
     end
 end
 function cases.a_stack_that_may_be_a_source_or_cannot_be_dropped_keeps_the_reward_waiting(N)
@@ -711,249 +688,6 @@ function cases.creature_target_configuration_is_strict(N)
     target.kind = "creature"; f.api.EEex_Sprite_GetPortraitIndex = nil
     ok, e = pcall(function() N.new(f.api, f.fixture) end)
     assert(not ok and tostring(e):find("EEex_Sprite_GetPortraitIndex_MISSING", 1, true))
-end
-function cases.held_binding_retains_each_completed_delivery_and_returns_payload_copies(N)
-    local f = setup(N)
-    local first, receipt, command = complete_held(f, 1)
-    local initial = assert(read_only(f, function() return f.adapter:held_binding(first) end))
-    assert(initial.owner_pointer == "201" and initial.slot == 18)
-    assert(initial.original_item_pointer == tostring(f.creature.slots[18].address))
-    assert(initial.payload.resref == "flpri1" and initial.payload.flags == 1)
-    -- None of these public tables may alias the adapter's retained payload.
-    initial.payload.charges[1] = 123; initial.payload.flags = 0
-    receipt.payload.charges[2] = 456; receipt.payload.resref = "other"
-    receipt.source_id = "changed"; receipt.nonce = 999; receipt.session = {}
-    command.payload.charges[3] = 789; command.revision = string.rep("f", 64)
-    local second = complete_held(f, 2)
-    local first_again = assert(read_only(f, function() return f.adapter:held_binding(first) end))
-    local second_binding = assert(read_only(f, function() return f.adapter:held_binding(second) end))
-    assert(first_again.slot == 18 and first_again.payload.charges[1] == 0 and
-        first_again.payload.charges[2] == 0 and first_again.payload.charges[3] == 0)
-    assert(first_again.payload.resref == "flpri1" and first_again.payload.flags == 1)
-    assert(second_binding.slot == 19 and second_binding.payload.resref == "flpri2")
-    assert(first_again.original_item_pointer ~= second_binding.original_item_pointer)
-    assert(f.adapter:diagnostics().pending == nil); unrelated_intact(f)
-end
-function cases.held_binding_is_absent_before_receipt_after_destroy_or_in_a_new_adapter(N)
-    local f = setup(N)
-    local command = f.start(1)
-    local request = clone(command); request.session = command.session
-    request.kind, request.mode = "verify-held-drop", "observe-only"
-    local x, e = read_only(f, function() return f.adapter:held_binding(request) end)
-    fail(x, e, "HELD_RELOAD_UNPROVEN")
-    f = setup(N); request = complete_held(f, 1)
-    local replacement = N.new(f.api, f.fixture)
-    x, e = read_only(f, function() return replacement:held_binding(request) end)
-    fail(x, e, "HELD_RELOAD_UNPROVEN")
-    f.adapter:destroy()
-    x, e = read_only(f, function() return f.adapter:held_binding(request) end)
-    fail(x, e, "HELD_RELOAD_UNPROVEN")
-    x, e = read_only(f, function() return f.adapter:verify_held_drop(request, {}) end)
-    fail(x, e, "HELD_RELOAD_UNPROVEN")
-end
-function cases.held_methods_reject_missing_or_changed_request_identity(N)
-    for _, key in ipairs({"index", "session", "revision", "nonce", "source_id", "target_id", "kind", "mode", "payload"}) do
-        for _, variant in ipairs({"missing", "changed"}) do
-            local f, request, candidate = dropped(N)
-            if variant == "missing" then request[key] = nil
-            elseif key == "session" then request[key] = {}
-            elseif key == "index" or key == "nonce" then request[key] = request[key] + 1
-            elseif key == "payload" then request.payload.flags = 0
-            else request[key] = "wrong" end
-            local want = key == "index" and "HELD_RELOAD_UNPROVEN" or "HELD_BINDING_MISMATCH"
-            local x, e = read_only(f, function() return f.adapter:held_binding(request) end); fail(x, e, want)
-            x, e = read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end); fail(x, e, want)
-        end
-    end
-end
-function cases.held_methods_reject_malformed_request_payload_without_throwing(N)
-    for _, shape in ipairs({"number", "missing-charges", "scalar-charges", "extra-charge", "missing-charge"}) do
-        local f, request, candidate = dropped(N)
-        if shape == "number" then request.payload = 7
-        elseif shape == "missing-charges" then request.payload.charges = nil
-        elseif shape == "scalar-charges" then request.payload.charges = 7
-        elseif shape == "extra-charge" then request.payload.charges[4] = 0
-        else request.payload.charges[3] = nil end
-        local x, e = read_only(f, function() return f.adapter:held_binding(request) end)
-        fail(x, e, "HELD_BINDING_MISMATCH")
-        x, e = read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end)
-        fail(x, e, "HELD_BINDING_MISMATCH")
-    end
-end
-function cases.held_binding_rejects_changed_owner_slot_item_payload_or_duplicate_name(N)
-    local wants = {pointer="OWNER_CHANGED", id="OWNER_CHANGED", missing="OWNER_MISSING",
-        renamed="OWNER_MISSING", duplicate="OWNER_AMBIGUOUS",
-        dead="TARGET_NOT_ALIVE", familiar="TARGET_FAMILIAR"}
-    for _, variant in ipairs({"pointer", "id", "missing", "renamed", "duplicate", "corpse_twin",
-        "dead", "party", "familiar", "item-pointer", "slot", "removed", "flags", "charge", "wear", "resref", "item-duplicate"}) do
-        local f = setup(N); local request = complete_held(f, 1)
-        local placed = f.creature.slots[18]
-        if variant == "pointer" then f.creature.address = 999
-        elseif variant == "id" then f.objects[3] = nil; f.objects[7] = f.creature; f.area.m_lVertSort = {1, 2, 7}
-        elseif variant == "missing" then f.objects[3] = nil
-        elseif variant == "renamed" then f.creature.m_scriptName = {get=function() return "OTHER" end}
-        elseif variant == "duplicate" or variant == "corpse_twin" then
-            local twin = f.sprite(202, "FLPRC1", {}); twin.alive = variant == "duplicate"
-            f.objects[4] = twin; f.area.m_lVertSortBack = {4}
-        elseif variant == "dead" then f.creature.alive = false
-        elseif variant == "party" then f.creature.portrait = 0
-        elseif variant == "familiar" then f.creature.m_typeAI.m_EnemyAlly = 3
-        elseif variant == "item-pointer" then f.creature.slots[18] = f.item("FLPRI1", 991)
-        elseif variant == "slot" then f.creature.slots[18] = nil; f.creature.slots[19] = placed
-        elseif variant == "removed" then f.creature.slots[18] = nil
-        elseif variant == "flags" then placed.m_flags = 0
-        elseif variant == "charge" then placed.m_useCount2 = 1
-        elseif variant == "wear" then placed.m_wear = 1
-        elseif variant == "resref" then placed.cResRef = {get=function() return "OTHER" end}
-        else f.creature.slots[19] = f.item("FLPRI1", 992) end
-        local x, e = read_only(f, function() return f.adapter:held_binding(request) end)
-        -- A corpse of its name beside it leaves the living holder the one, and
-        -- one that joined the party is still it.
-        if variant == "corpse_twin" or variant == "party" then
-            assert(x and x.original_item_pointer == tostring(placed.address), e)
-        else fail(x, e, wants[variant] or "HELD_INSTANCE_CHANGED") end
-    end
-end
-function cases.held_binding_rejects_conflicting_queue_and_allows_unrelated_messages(N)
-    for _, variant in ipairs({"owner", "fixture-creature", "fixture-container", "unrelated", "dialog-wait"}) do
-        local f = setup(N); local request = complete_held(f, 1)
-        if variant == "owner" then f.queue[1] = f.message(3, "OTHER", 34)
-        elseif variant == "fixture-creature" then f.queue[1] = f.message(90, "FLPRI1", 2)
-        elseif variant == "fixture-container" then f.queue[1] = f.message(90, "FLPRI2", 12)
-        elseif variant == "dialog-wait" then f.queue[1] = f.message(3, "OTHER", 40)
-        else f.queue[1] = f.message(90, "OTHER", 40) end
-        local x, e = read_only(f, function() return f.adapter:held_binding(request) end)
-        if variant == "unrelated" or variant == "dialog-wait" then assert(x) else fail(x, e, "HELD_QUEUE_CONFLICT") end
-    end
-end
-function cases.verify_held_drop_accepts_exact_dead_owner_and_unique_ground_heap_copy_without_writes(N)
-    local f, request, candidate = dropped(N)
-    -- One live object can appear in several area lists; it counts once.
-    f.area.m_lVertSortUnder = {3, 4}; f.area.m_lVertSortFlight = {4}
-    f.queue[1] = f.message(90, "OTHER", 40)
-    assert(read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end))
-    assert(read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end))
-    assert(#f.calls == 2 and #f.queue == 1 and #f.ground.m_lstItems == 1)
-    unrelated_intact(f)
-end
-function cases.same_resref_trace_backed_ground_copies_verify_independently(N)
-    local f, first, second = two_same_resref_held(N)
-    local binding1 = assert(f.adapter:held_binding(first))
-    local binding2 = assert(f.adapter:held_binding(second))
-    f.creature.alive = false
-    f.creature.slots[18], f.creature.slots[19] = nil, nil
-    local ground1, ground2 = f.item("FLPRI1", 1801), f.item("FLPRI1", 1802)
-    local ground = {address=701, sprite=false, m_containerType=4, m_lstItems={ground1,ground2},
-        m_scriptName={get=function() return "GROUND" end}}
-    f.objects[4] = ground; f.area.m_lVertSortBack = {4}
-    f.api.EEex_Sprite_GetInPortrait = function() return nil end
-    local function candidate(binding, item)
-        return {owner_pointer=binding.owner_pointer, original_item_pointer=binding.original_item_pointer,
-            slot=binding.slot, new_item_pointer=tostring(item.address),
-            container_pointer=tostring(ground.address), payload=clone(binding.payload)}
-    end
-    assert(read_only(f, function() return f.adapter:verify_held_drop(first,candidate(binding1,ground1)) end))
-    assert(read_only(f, function() return f.adapter:verify_held_drop(second,candidate(binding2,ground2)) end))
-end
-function cases.verify_held_drop_rejects_missing_or_changed_candidate_binding(N)
-    for _, field in ipairs({"owner_pointer", "original_item_pointer", "slot", "new_item_pointer", "container_pointer"}) do
-        for _, variant in ipairs({"missing", "changed"}) do
-            local f, request, candidate = dropped(N)
-            if variant == "missing" then candidate[field] = nil
-            else candidate[field] = field == "slot" and 19 or "9999" end
-            local want = (field == "new_item_pointer" or field == "container_pointer") and
-                "DROP_GROUND_INSTANCE_UNPROVEN" or "DROP_BINDING_MISMATCH"
-            local x, e = read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end)
-            fail(x, e, want)
-        end
-    end
-    local f, request = dropped(N)
-    local x, e = read_only(f, function() return f.adapter:verify_held_drop(request, nil) end)
-    fail(x, e, "DROP_BINDING_MISMATCH")
-end
-function cases.verify_held_drop_rejects_living_replaced_missing_or_ambiguous_owner(N)
-    -- A living one of its name is the target now; another corpse of a higher
-    -- id beside its own leaves its own the one (Adapter:_resolve).
-    local f, request, candidate = dropped(N)
-    local twin = f.sprite(202, "FLPRC1", {}); twin.alive = false
-    f.objects[7] = twin; f.area.m_lVertSortFlight = {7}
-    assert(read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end))
-    for _, variant in ipairs({"alive", "pointer", "id", "missing", "renamed", "duplicate", "area"}) do
-        local f, request, candidate = dropped(N)
-        if variant == "alive" then f.creature.alive = true
-        elseif variant == "pointer" then f.creature.address = 999
-        elseif variant == "id" then f.objects[3] = nil; f.objects[7] = f.creature; f.area.m_lVertSort = {1, 2, 7}
-        elseif variant == "missing" then f.objects[3] = nil
-        elseif variant == "renamed" then f.creature.m_scriptName = {get=function() return "OTHER" end}
-        elseif variant == "area" then f.area.m_resref = {get=function() return "BG0100" end}
-        else
-            local twin = f.sprite(202, "FLPRC1", {}); twin.alive = variant == "duplicate"
-            f.objects[7] = twin; f.area.m_lVertSortFlight = {7}
-        end
-        local x, e = read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end)
-        fail(x, e, "DROP_OWNER_UNPROVEN")
-    end
-end
-function cases.verify_held_drop_rejects_wrong_ground_instance_payload_or_pointer_alias(N)
-    for _, variant in ipairs({"pointer", "container-pointer", "container-type", "missing", "flags", "charge", "wear", "resref",
-        "same-pointer-twice", "original-still-on-corpse", "original-on-other-sprite"}) do
-        local f, request, candidate = dropped(N)
-        if variant == "pointer" then f.ground_item.address = 999
-        elseif variant == "container-pointer" then f.ground.address = 999
-        elseif variant == "container-type" then f.ground.m_containerType = 0
-        elseif variant == "missing" then f.ground.m_lstItems = {}
-        elseif variant == "flags" then f.ground_item.m_flags = 0
-        elseif variant == "charge" then f.ground_item.m_useCount3 = 1
-        elseif variant == "wear" then f.ground_item.m_wear = 1
-        elseif variant == "resref" then f.ground_item.cResRef = {get=function() return "OTHER" end}
-        elseif variant == "original-still-on-corpse" then
-            f.creature.slots[18] = f.item("FLPRI1", tonumber(candidate.original_item_pointer))
-        elseif variant == "original-on-other-sprite" then
-            f.source2.slots[18] = f.item("FLPRI1", tonumber(candidate.original_item_pointer))
-        else
-            f.objects[5] = {address=702, sprite=false, m_containerType=4, m_lstItems={f.ground_item},
-                m_scriptName={get=function() return "OTHERPILE" end}}
-            f.area.m_lVertSortUnder = {5}
-        end
-        local x, e = read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end)
-        fail(x, e, "DROP_GROUND_INSTANCE_UNPROVEN")
-    end
-end
-function cases.verify_held_drop_rejects_party_owned_candidate(N)
-    for _, variant in ipairs({"picked-up", "party-only"}) do
-        local f, request, candidate = dropped(N)
-        local party = f.sprite(801, "PARTY", {}); party.portrait = 0
-        party.slots[18] = f.ground_item
-        f.ground.m_lstItems = {}
-        f.party[0] = party
-        if variant ~= "party-only" then f.objects[5] = party; f.area.m_lVertSortUnder = {5} end
-        local x, e = read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end)
-        fail(x, e, "DROP_GROUND_INSTANCE_UNPROVEN")
-    end
-    local f, request, candidate = dropped(N); f.api.EEex_Sprite_GetInPortrait = nil
-    local x, e = read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end)
-    fail(x, e, "PARTY_SCAN_UNAVAILABLE")
-end
-function cases.verify_held_drop_allows_unrelated_same_resref_copies_with_distinct_pointers(N)
-    local f, request, candidate = dropped(N)
-    f.creature.slots[18] = f.item("FLPRI1", 888)
-    f.source2.slots[18] = f.item("FLPRI1", 889)
-    f.objects[5] = {address=702, sprite=false, m_containerType=4,
-        m_lstItems={f.item("FLPRI1", 890)}, m_scriptName={get=function() return "OTHERPILE" end}}
-    f.area.m_lVertSortUnder = {5}
-    local party = f.sprite(801, "PARTY", {[18]=f.item("FLPRI1", 891)})
-    party.portrait = 0; f.party[0] = party
-    assert(read_only(f, function() return f.adapter:verify_held_drop(request,candidate) end))
-end
-function cases.verify_held_drop_rejects_container_or_fixture_queue_conflicts(N)
-    for _, variant in ipairs({"container", "fixture-creature", "fixture-container"}) do
-        local f, request, candidate = dropped(N)
-        if variant == "container" then f.queue[1] = f.message(4, "OTHER", 34)
-        elseif variant == "fixture-creature" then f.queue[1] = f.message(90, "FLPRI1", 2)
-        else f.queue[1] = f.message(90, "FLPRI2", 12) end
-        local x, e = read_only(f, function() return f.adapter:verify_held_drop(request, candidate) end)
-        fail(x, e, "DROP_QUEUE_CONFLICT")
-    end
 end
 function cases.guarded_creature_observation_uses_inventory_without_destroying_items(N)
     local f=setup(N)
@@ -1455,10 +1189,8 @@ function cases.stuck_ground_message_times_out_and_never_recovers(N)
     assert(#f.calls == 2)
 end
 
--- A creature target that died and left no body (Adapter:_inspect_party_ground):
--- no sprite of its script name in its area any more, its death counted in
--- SPRITE_IS_DEAD<script name>, and the party there. Kara (portrait 0) and
--- Minsc (portrait 1) stand in the area with empty backpacks.
+-- A creature target that died and left no body: no sprite of its script name
+-- in its area any more and its death counted in SPRITE_IS_DEAD<script name>.
 local function vanish_world(N)
     local f = ground_world(N)
     f.area.m_lVertSort = {1, 2}
@@ -1475,101 +1207,19 @@ local function vanish_world(N)
     f.kara, f.minsc = f.member(0, 8, "Kara"), f.member(1, 9, "Minsc")
     return f
 end
-local function vanish_start(f, index)
-    local witness = assert(f.adapter:inspect_target(f.target_id, f.source_ids[index], index))
-    assert(witness.ground == true and witness.accepts == 1 and witness.target_id == f.target_id)
-    f.boundary()
-    local command = f.command(index)
-    assert(f.adapter:execute(command))
-    return command
-end
-local function vanish_receipt(f, command)
-    f.update(); f.boundary()
-    local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); return assert(f.adapter:observe(command))
-end
-function cases.vanished_target_reward_falls_at_the_first_party_members_feet(N)
-    local f = vanish_world(N); local a = f.adapter
-    local command = vanish_start(f, 1)
-    assert(#f.calls == 2 and f.calls[1] == 'CreateItem("flpri1",0,0,0)' and f.calls[2] == 'DropItem("flpri1",[-1.-1])')
-    -- Kara has dropped it at once; Minsc is untouched.
-    assert(next(f.kara.slots) == nil and next(f.minsc.slots) == nil)
-    assert(#f.queue == 1 and f.queue[1].virtual_GetMsgSubType() == 12)
-    local pile_id = f.queue[1].m_targetId
-    local pile = f.objects[pile_id]
-    assert(pile.m_pos.x == f.kara.m_pos.x and a:diagnostics().pending.notice.member == "Kara")
-    f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    local receipt = vanish_receipt(f, command)
-    assert(receipt.created == 1 and receipt.nonce_bound_instance == 1 and receipt.lootable == 1 and
-        receipt.held == nil and receipt.holder == "ground")
-    assert(#pile.m_lstItems == 1 and pile.m_lstItems[1].cResRef:get() == "FLPRI1" and
-        pile.m_lstItems[1].m_flags == 1 and f.area.m_lVertSortBack[1] == pile_id)
-    -- The player is told the item's name (identified, flags 1) and Kara's.
-    assert(receipt.notice.item == 7101 and receipt.notice.resref == "flpri1" and receipt.notice.member == "Kara")
-    unrelated_intact(f); assert(#f.calls == 2 and a.pending == nil)
-    x, e = a:execute(command); fail(x, e, "ALREADY_ATTEMPTED")
-end
-function cases.vanish_notice_names_the_reward_as_the_player_sees_it(N)
-    for _, variant in ipairs({"unidentified", "unnamed", "nameless"}) do
+function cases.vanished_target_is_reported_as_target_gone(N)
+    local wants = {gone="TARGET_GONE", alive="OWNER_MISSING", sourceless="OWNER_MISSING", area="AREA_UNAVAILABLE"}
+    for _, variant in ipairs({"gone", "alive", "sourceless", "area"}) do
         local f = vanish_world(N)
-        if variant == "unidentified" then f.fixture.sources[f.source_ids[1]].payload.flags = 0
-        elseif variant == "unnamed" then f.header.identifiedName, f.header.genericName = 4294967295, 0
-        else f.kara.name = nil end
-        f.adapter = N.new(f.api, f.fixture)
-        local notice = vanish_receipt(f, vanish_start(f, 1)).notice
-        if variant == "unidentified" then assert(notice.item == 7100 and notice.member == "Kara")
-        elseif variant == "unnamed" then assert(notice.item == nil and notice.resref == "flpri1")
-        else assert(notice.member == nil and notice.item == 7101) end
-    end
-end
-function cases.vanish_drop_takes_the_first_member_who_can_drop_it(N)
-    for _, variant in ipairs({"dead", "elsewhere", "copy", "equipped", "full", "busy"}) do
-        local f = vanish_world(N)
-        if variant == "dead" then f.kara.alive = false
-        elseif variant == "elsewhere" then f.area.m_lVertSort = {1, 2, 9}
-        elseif variant == "copy" then f.kara.slots[25] = f.item("FLPRI1", 830)
-        elseif variant == "equipped" then f.kara.slots[1] = f.item("FLPRI1", 831)
-        elseif variant == "full" then for slot = 18, 33 do f.kara.slots[slot] = f.item("FILL", 600 + slot) end
-        else f.queue[1] = f.message(8, "OTHER", 34) end
-        local kept = clone(f.kara.slots)
-        local command = vanish_start(f, 1)
-        assert(vanish_receipt(f, command).notice.member == "Minsc" and next(f.minsc.slots) == nil, variant)
-        equal_tree(f.kara.slots, kept)
-    end
-end
-function cases.vanish_drop_waits_while_no_member_can_or_the_target_is_not_gone(N)
-    local wants = {full="TARGET_INVENTORY_FULL", copy="PARTY_ITEM_AMBIGUOUS", busy="TARGET_QUEUE_BUSY",
-        pile="TARGET_QUEUE_BUSY", nobody="OWNER_MISSING", alive="OWNER_MISSING", sourceless="OWNER_MISSING",
-        area="AREA_UNAVAILABLE", unsupported="ITEM_NOT_VISIBLE_DROPPABLE"}
-    for _, variant in ipairs({"full", "copy", "busy", "pile", "nobody", "alive", "sourceless", "area", "unsupported"}) do
-        local f = vanish_world(N)
-        for _, member in ipairs({f.kara, f.minsc}) do
-            if variant == "full" then
-                for slot = 18, 33 do member.slots[slot] = f.item("FILL", 100 * member.m_id + slot) end
-            elseif variant == "copy" then member.slots[30] = f.item("FLPRI1", 830 + member.m_id)
-            elseif variant == "busy" then f.queue[#f.queue + 1] = f.message(member.m_id, "OTHER", 34) end
-        end
-        if variant == "pile" then
-            -- A drop or death drop on its way into a pile, anywhere.
-            local pile_id = f.pile_at(2000, 2000, {})
-            f.area.m_lVertSortBack = {pile_id}; f.queue[1] = f.message(pile_id, "OTHER", 12, pile_id)
-        elseif variant == "nobody" then f.area.m_lVertSort = {1, 2}
-        -- Not counted dead: not there yet, or gone alive (DestroySelf, EscapeArea).
-        elseif variant == "alive" then f.globals.SPRITE_IS_DEADFLPRC1 = nil
-        elseif variant == "area" then f.area.m_resref = {get=function() return "BG0100" end}
-        elseif variant == "unsupported" then f.header.itemFlags = 4 end
+        if variant == "alive" then f.globals.SPRITE_IS_DEADFLPRC1 = nil
+        elseif variant == "area" then f.area.m_resref = {get=function() return "BG0100" end} end
         local x, e
         if variant == "sourceless" then x, e = f.adapter:inspect_target(f.target_id)
         else x, e = f.adapter:inspect_target(f.target_id, f.source_ids[1], 1) end
         fail(x, e, wants[variant])
         f.boundary(); x, e = f.adapter:execute(f.command(1)); fail(x, e, "RESERVATION_MISMATCH")
-        assert(#f.calls == 0, variant)
+        assert(#f.calls == 0 and next(f.adapter.reservations) == nil, variant)
     end
-    -- It waits with the reason of the first member in portrait order.
-    local f = vanish_world(N)
-    for slot = 18, 33 do f.kara.slots[slot] = f.item("FILL", 600 + slot) end
-    f.minsc.slots[30] = f.item("FLPRI1", 839)
-    local x, e = f.adapter:inspect_target(f.target_id, f.source_ids[1], 1); fail(x, e, "TARGET_INVENTORY_FULL")
 end
 function cases.vanish_reads_the_death_variable_of_the_targets_script_name(N)
     for _, name in ipairs({"FLPRC1", "LONGVAMPIRENAME12345"}) do
@@ -1584,49 +1234,7 @@ function cases.vanish_reads_the_death_variable_of_the_targets_script_name(N)
         local x, e = f.adapter:inspect_target(f.target_id, f.source_ids[1], 1); fail(x, e, "OWNER_MISSING")
         assert(seen[#seen] == variable and #variable == math.min(32, 14 + #name), seen[#seen])
         f.globals[variable:upper()] = 2
-        assert(f.adapter:inspect_target(f.target_id, f.source_ids[1], 1).ground == true)
-    end
-end
-function cases.vanish_execute_rejects_a_changed_target_member_or_queue(N)
-    local wants = {back="OWNER_CHANGED", corpse="OWNER_CHANGED", uncounted="OWNER_CHANGED", left="OWNER_CHANGED",
-        died="OWNER_CHANGED", replaced="OWNER_CHANGED", swapped="OWNER_CHANGED", readdressed="OWNER_CHANGED",
-        items="INVENTORY_CHANGED", queued="DELIVERY_QUEUE_NOT_EXCLUSIVE", pile="DELIVERY_QUEUE_NOT_EXCLUSIVE"}
-    for _, variant in ipairs({"back", "corpse", "uncounted", "left", "died", "replaced", "swapped", "readdressed",
-        "items", "queued", "pile"}) do
-        local f = vanish_world(N); local a = f.adapter
-        assert(a:inspect_target(f.target_id, f.source_ids[1], 1)); f.boundary()
-        if variant == "back" then f.creature.alive = true; f.area.m_lVertSort[#f.area.m_lVertSort + 1] = 3
-        elseif variant == "corpse" then f.area.m_lVertSort[#f.area.m_lVertSort + 1] = 3
-        elseif variant == "uncounted" then f.globals.SPRITE_IS_DEADFLPRC1 = 0
-        elseif variant == "left" then f.area.m_lVertSort = {1, 2, 9}
-        elseif variant == "died" then f.kara.alive = false
-        elseif variant == "replaced" then f.kara.address = 999
-        elseif variant == "swapped" then f.party[0] = f.minsc
-        elseif variant == "readdressed" then
-            -- Another sprite where Kara's was, under a new object id.
-            local other = f.member(0, 10, "Imoen"); other.address = f.kara.address
-        elseif variant == "items" then f.kara.slots[20] = f.item("OTHER", 557)
-        elseif variant == "pile" then
-            local pile_id = f.pile_at(300, 395, {})
-            f.area.m_lVertSortBack = {pile_id}; f.queue[1] = f.message(pile_id, "OTHER", 12, pile_id)
-        else f.queue[1] = f.message(8, "OTHER", 34) end
-        local x, e = a:execute(f.command(1)); fail(x, e, wants[variant])
-        assert(#f.calls == 0, variant)
-    end
-end
-function cases.vanish_execute_requires_one_created_instance_and_one_drop_message(N)
-    for _, variant in ipairs({"none", "queues", "kept", "stays", "other", "extra", "slot", "payload"}) do
-        local f = vanish_world(N); local a = f.adapter
-        if variant == "none" or variant == "queues" then f.create_variant = variant
-        else f.drop_variant = variant end
-        if variant == "other" then f.kara.slots[1] = f.item("OTHER", 832) end
-        assert(a:inspect_target(f.target_id, f.source_ids[1], 1)); f.boundary()
-        local command = f.command(1)
-        local x, e = a:execute(command); fail(x, e, "CREATED_INSTANCE_UNPROVEN")
-        local calls = (variant == "none" or variant == "queues") and 1 or 2
-        assert(#f.calls == calls, variant)
-        f.boundary(); x, e = a:observe(command); fail(x, e, "CREATED_INSTANCE_UNPROVEN")
-        x, e = a:execute(command); fail(x, e, "MUTATION_PENDING")
+        x, e = f.adapter:inspect_target(f.target_id, f.source_ids[1], 1); fail(x, e, "TARGET_GONE")
     end
 end
 function cases.vanish_never_takes_a_quest_recipient_for_gone(N)
@@ -1760,7 +1368,7 @@ function cases.reward_its_creature_dropped_as_it_died_was_held(N)
         f.boundary(); local receipt = assert(a:observe(command))
         assert(receipt.created == 1 and receipt.nonce_bound_instance == 1 and receipt.held == 1 and
             receipt.lootable == 0 and receipt.holder == "creature" and receipt.slot == 18, variant)
-        assert(#f.calls == 1 and a.pending == nil and a.held[command.index] == nil)
+        assert(#f.calls == 1 and a.pending == nil)
         f.update()
         assert(f.pile() == "PLAT01 FLPRI1 OTHER" and next(f.creature.slots) == nil)
         x, e = a:execute(command); fail(x, e, "ALREADY_ATTEMPTED")
@@ -1913,7 +1521,7 @@ function cases.reward_of_a_creature_that_died_without_a_body(N)
     x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
     f.boundary(); receipt = assert(a:observe(command))
     assert(receipt.held == 1 and receipt.holder == "creature" and receipt.slot == 18 and #f.calls == 1)
-    assert(a.held[command.index] == nil and f.creature.slots[18].cResRef:get() == "FLPRI1")
+    assert(f.creature.slots[18].cResRef:get() == "FLPRI1")
 end
 -- Another sprite of the target's script name in its area (an area script
 -- brought it back after it died, or made one more), id <id>, alive or not.
@@ -2099,22 +1707,22 @@ local function lost_world(N)
         if o.portrait ~= -1 then f.party[o.portrait] = nil end
         f.objects[id] = nil
     end
-    -- Observes until the reward is dropped at a member's feet.
-    function f.until_dropped(command)
+    -- Observes until the delivery finishes as lost.
+    function f.until_lost(command)
         for _ = 1, N.DEATH_DROP_TICKS + N.DROP_SCAN_TICKS + 1 do
-            f.boundary(); local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
-            if f.adapter.pending.ground then return end
+            f.boundary(); local result, reason = f.adapter:observe(command)
+            if result then return result end
+            assert(reason == "DELIVERY_SETTLING", tostring(reason))
         end
-        error("the lost reward never fell")
+        error("the lost reward never settled")
     end
     return f
 end
 -- A creature that left the game while its reward was on its way, and the
 -- reward nowhere: its message ran when the creature was gone, or the reward
--- went with it (removed without a death drop). Chris, 2026-10-26: such a
--- reward falls at a party member's feet, with a message. Whether its death
--- counted does not matter: its object is gone.
-function cases.reward_of_a_creature_gone_from_the_game_falls_at_the_partys_feet(N)
+-- went with it (removed without a death drop). It waits DEATH_DROP_TICKS for
+-- a real death drop onto a ground pile, then finishes cleanly as lost.
+function cases.reward_of_a_creature_gone_from_the_game_becomes_lost(N)
     for _, variant in ipairs({"before-run", "with-it", "uncounted"}) do
         local f = lost_world(N); local a = f.adapter
         if variant ~= "uncounted" then f.globals.SPRITE_IS_DEADFLPRC1 = 1 end
@@ -2124,75 +1732,29 @@ function cases.reward_of_a_creature_gone_from_the_game_falls_at_the_partys_feet(
             f.gone(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
             f.update()
         end
-        f.until_dropped(command)
-        assert(f.tick - a.pending.gone_tick >= N.DEATH_DROP_TICKS, variant)
-        assert(f.calls[2] == 'CreateItem("flpri1",0,0,0)' and f.calls[3] == 'DropItem("flpri1",[-1.-1])', variant)
-        assert(next(f.kara.slots) == nil)
-        f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        f.boundary(); local receipt = assert(a:observe(command))
-        assert(receipt.holder == "ground" and receipt.lootable == 1 and receipt.held == nil, variant)
-        assert(receipt.notice.member == "Kara" and receipt.notice.resref == "flpri1" and receipt.notice.item == 7101)
-        local names, pile = f.pile()
-        assert(names == "FLPRI1" and pile.m_pos.x == 300 and #f.calls == 3 and a.pending == nil, variant)
-        x, e = a:execute(command); fail(x, e, "ALREADY_ATTEMPTED")
+        local receipt = f.until_lost(command)
+        assert(receipt.created == 0 and receipt.lost == 1 and receipt.holder == nil, variant)
+        assert(#f.calls == 1 and next(f.kara.slots) == nil and next(f.minsc.slots) == nil, variant)
+        assert(#f.area.m_lVertSortBack == 0 and a.pending == nil, variant)
+        local x, e = a:execute(command); fail(x, e, "ALREADY_ATTEMPTED")
     end
-end
--- It waits while no member can drop it, and while the reward may still come
--- to the ground: a death drop's add on its way. A creature that left the
--- game with its death drop has its reward on the ground.
-function cases.lost_reward_waits_for_a_member_or_its_drop(N)
-    -- Kara holds an item of its name, Minsc's backpack is full.
+    -- If its death drop did put the reward onto a ground pile, it is found there.
     local f = lost_world(N); local a = f.adapter
-    f.kara.slots[3] = f.item("FLPRI1", 830)
-    for slot = 18, 33 do f.minsc.slots[slot] = f.item("MISC01", 840 + slot) end
     local command = f.start(1)
-    f.gone(); f.update()
-    local x, e
-    for _ = 1, N.DEATH_DROP_TICKS + 2 * N.DROP_SCAN_TICKS do
-        f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    end
-    assert(#f.calls == 1 and a:diagnostics().pending.lost_tick)
-    -- Placing it has a settling time of its own.
-    f.tick = a.pending.tick + N.MAX_SETTLE_TICKS; assert(a:on_observation_boundary(f.tick))
-    x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    -- Minsc makes room: it falls at his feet.
-    f.minsc.slots[33] = nil
-    f.until_dropped(command)
-    assert(f.calls[2] == 'CreateItem("flpri1",0,0,0)' and f.minsc.slots[33] == nil)
-    f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(a:observe(command))
-    assert(receipt.holder == "ground" and receipt.notice.member == "Minsc")
-    -- No member ever can: CIR stops once that time is over too.
-    f = lost_world(N); a = f.adapter
-    for _, member in ipairs({f.kara, f.minsc}) do
-        for slot = 18, 33 do member.slots[slot] = f.item("MISC01", 860 + slot + 20 * member.portrait) end
-    end
-    command = f.start(1)
-    f.gone(); f.update()
-    for _ = 1, N.DEATH_DROP_TICKS + N.DROP_SCAN_TICKS + 1 do
-        f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        if a.pending.lost_tick then break end
-    end
-    f.tick = assert(a.pending.lost_tick) + N.MAX_SETTLE_TICKS; assert(a:on_observation_boundary(f.tick))
-    x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING_TIMEOUT")
-    assert(#f.calls == 1)
-    -- Its death drop's add carries the reward, then the reward lies on the ground.
-    f = lost_world(N); a = f.adapter
-    command = f.start(1)
     f.update(); f.die(true); f.gone()
     for _ = 1, N.DEATH_DROP_TICKS + N.DROP_SCAN_TICKS + 1 do
-        f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+        f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
     end
     assert(#f.calls == 1 and a:diagnostics().pending.found == nil)
-    f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+    f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
     assert(a:diagnostics().pending.found)
-    f.boundary(); receipt = assert(a:observe(command))
-    assert(receipt.holder == "ground" and receipt.notice == nil and #f.calls == 1)
+    f.boundary(); local receipt = assert(a:observe(command))
+    assert(receipt.holder == "ground" and #f.calls == 1)
     assert(f.pile() == "PLAT01 FLPRI1 OTHER")
 end
 -- A party member a reward reply marked, gone without a body while its reward
--- was on its way (chunked, say): its items fell, the reward with them. Or its
--- message ran after: the reward is nowhere and falls at another member's feet.
+-- was on its way (chunked, say): if its items fell on the ground, the reward
+-- is found there; if not, it becomes lost without dropping at another member.
 function cases.marked_party_member_that_leaves_no_body(N)
     local function marked()
         local f = lost_world(N)
@@ -2214,13 +1776,12 @@ function cases.marked_party_member_that_leaves_no_body(N)
     f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
     assert(a:diagnostics().pending.found)
     f.boundary(); local receipt = assert(a:observe(command))
-    assert(receipt.holder == "ground" and receipt.notice == nil and #f.calls == 1 and f.pile() == "FLPRI1")
+    assert(receipt.holder == "ground" and #f.calls == 1 and f.pile() == "FLPRI1")
     f, a, command = marked()
     f.die(false, f.kara); f.gone(f.kara); f.update()
-    f.until_dropped(command)
-    f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); receipt = assert(a:observe(command))
-    assert(receipt.holder == "ground" and receipt.notice.member == "Minsc" and #f.calls == 3)
+    receipt = f.until_lost(command)
+    assert(receipt.created == 0 and receipt.lost == 1 and receipt.holder == nil)
+    assert(#f.calls == 1 and next(f.minsc.slots) == nil and #f.area.m_lVertSortBack == 0)
 end
 -- lost_world with a quest place whose reward reply marked the creature, in the
 -- party (portrait 2) with <member>, else outside it.
@@ -2423,7 +1984,7 @@ function cases.leaving_parks_a_reward_on_its_way_and_keeps_what_was_proven(N)
     f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
     leave(f); f.boundary(); receipt = assert(a:observe(command))
     assert(receipt.held == 1 and receipt.lootable == 0 and receipt.holder == "creature" and receipt.slot == 18 and
-        receipt.parked == nil and a.held[command.index] == nil)
+        receipt.parked == nil)
     -- Found in the pile its death drop made: on the ground.
     f = death_world(N); a = f.adapter
     command = witnessed_start(f)
@@ -2510,7 +2071,8 @@ function cases.settle_counts_the_piles_where_its_creature_left_no_body(N)
             f.area.m_lVertSort = {1, 2}; f.globals.SPRITE_IS_DEADFLPRC1 = 1
             come_back(f); f.boundary()
             local receipt = assert(a:settle_parked(settle_request(f, witness)))
-            assert(receipt.arrived == (arrived and 1 or 0) and receipt.holder == (arrived and "ground" or nil))
+            assert(receipt.arrived == (arrived and 1 or 0) and receipt.holder == (arrived and "ground" or nil) and
+                ((arrived and receipt.lost == nil) or (not arrived and receipt.lost == 1)))
         end
     end
     -- Gone without its death counted: it waits, as at inspection.
@@ -2522,10 +2084,7 @@ end
 
 -- A container target its area does not have (Adapter:_gone): a mod took it
 -- out of the area after Apply, or the game removed a pile once it was empty.
--- Chris, 2026-11-02: its reward falls at a party member's feet with a message,
--- as for a carrier that left no body ("ok"). The party of vanish_world stands
--- in the area, and no container there is named FLPRCHEST; f.chest is one that
--- is, for the area to have once it is listed.
+-- Its reward is treated as lost cleanly.
 local function gone_world(N, kind)
     local f = vanish_world(N)
     f.globals.SPRITE_IS_DEADFLPRC1 = nil
@@ -2535,29 +2094,43 @@ local function gone_world(N, kind)
     f.chest = {address=7900, sprite=false, m_containerType=kind == "container" and 1 or 4, m_pos={x=500, y=600},
         m_lstItems={}, m_scriptName={get=function() return "FLPRCHEST" end}}
     f.objects[60] = f.chest
+    f.api.EEex_Action_ExecuteResponseStringOnAIBaseInstantly = function(action, o)
+        f.calls[#f.calls + 1] = action
+        local ref, c1, c2, c3 = action:match('^CreateItem%("([^"]+)",(%d+),(%d+),(%d+)%)$')
+        assert(ref and o == f.chest, "unexpected action " .. action)
+        f.next_address = f.next_address + 1
+        local made = f.item(ref:upper(), f.next_address)
+        made.m_useCount1, made.m_useCount2, made.m_useCount3 = tonumber(c1), tonumber(c2), tonumber(c3)
+        local message = f.message(60, ref:upper(), 12, 60)
+        message.m_item = made
+        message.target = f.chest
+        f.queue[#f.queue + 1] = message
+    end
+    local base_update = f.update
+    function f.update()
+        for i = #f.queue, 1, -1 do
+            local message = f.queue[i]
+            if message.target == f.chest then
+                f.chest.m_lstItems[#f.chest.m_lstItems + 1] = message.m_item
+                table.remove(f.queue, i)
+            end
+        end
+        return base_update()
+    end
     return f
 end
-function cases.gone_containers_reward_falls_at_the_first_party_members_feet(N)
+function cases.gone_containers_report_target_gone(N)
     for _, kind in ipairs({"container", "ground-pile"}) do
         local f = gone_world(N, kind); local a = f.adapter
-        local command = vanish_start(f, 1)
-        assert(#f.calls == 2 and f.calls[1] == 'CreateItem("flpri1",0,0,0)' and
-            f.calls[2] == 'DropItem("flpri1",[-1.-1])', kind)
-        assert(next(f.kara.slots) == nil and next(f.minsc.slots) == nil, kind)
-        local receipt = vanish_receipt(f, command)
-        assert(receipt.created == 1 and receipt.nonce_bound_instance == 1 and receipt.lootable == 1 and
-            receipt.held == nil and receipt.holder == "ground", kind)
-        -- The player is told why: its container is gone.
-        assert(receipt.notice.why == "container" and receipt.notice.member == "Kara" and
-            receipt.notice.item == 7101 and receipt.notice.resref == "flpri1", kind)
-        local pile = f.objects[f.area.m_lVertSortBack[1]]
-        assert(#pile.m_lstItems == 1 and pile.m_lstItems[1].cResRef:get() == "FLPRI1" and
-            pile.m_pos.x == f.kara.m_pos.x and #f.chest.m_lstItems == 0, kind)
-        unrelated_intact(f); assert(a.pending == nil)
+        local x, e = a:inspect_target(f.target_id, f.source_ids[1], 1)
+        fail(x, e, "TARGET_GONE")
+        assert(#f.calls == 0 and next(a.reservations) == nil, kind)
+        x, e = a:inspect_target(f.target_id)
+        fail(x, e, "OWNER_MISSING")
+        leave(f)
+        x, e = a:inspect_target(f.target_id, f.source_ids[1], 1)
+        fail(x, e, "AREA_UNAVAILABLE")
     end
-    -- A creature's that left no body is told as before.
-    local f = vanish_world(N)
-    assert(vanish_receipt(f, vanish_start(f, 1)).notice.why == "vanished")
 end
 function cases.a_container_its_area_has_gets_its_reward_and_two_equally_near_wait(N)
     local f = gone_world(N, "container")
@@ -2572,46 +2145,28 @@ function cases.a_container_its_area_has_gets_its_reward_and_two_equally_near_wai
     local x, e = f.adapter:inspect_target(f.target_id, f.source_ids[1], 1); fail(x, e, "OWNER_AMBIGUOUS")
     assert(#f.calls == 0 and next(f.adapter.reservations) == nil)
 end
-function cases.gone_containers_reward_waits_while_no_member_can_drop_it(N)
-    local wants = {full="TARGET_INVENTORY_FULL", area="AREA_UNAVAILABLE", sourceless="OWNER_MISSING"}
-    for _, variant in ipairs({"full", "area", "sourceless"}) do
-        local f = gone_world(N, "container")
-        if variant == "full" then
-            for _, member in ipairs({f.kara, f.minsc}) do
-                for slot = 18, 33 do member.slots[slot] = f.item("FILL", 100 * member.m_id + slot) end
-            end
-        elseif variant == "area" then leave(f) end
-        local x, e
-        if variant == "sourceless" then x, e = f.adapter:inspect_target(f.target_id)
-        else x, e = f.adapter:inspect_target(f.target_id, f.source_ids[1], 1) end
-        fail(x, e, wants[variant])
-        assert(#f.calls == 0 and next(f.adapter.reservations) == nil, variant)
-    end
-end
-function cases.gone_containers_drop_is_refused_once_its_container_is_back(N)
-    local f = gone_world(N, "ground-pile"); local a = f.adapter
-    assert(a:inspect_target(f.target_id, f.source_ids[1], 1).ground == true); f.boundary()
-    f.area.m_lVertSortBack = {60}
-    local x, e = a:execute(f.command(1)); fail(x, e, "OWNER_CHANGED")
-    assert(#f.calls == 0)
-end
--- Parked on its way to a party member's feet: the piles tell on the next
--- visit, and a container that is back counts its own items.
-function cases.settle_counts_the_piles_where_a_gone_containers_reward_fell(N)
-    for _, variant in ipairs({"arrived", "lost", "back"}) do
+-- Parked while the container existed: if the container vanished on return, settle
+-- marks it lost; if the container is present, its inventory tells.
+function cases.settle_marks_a_missing_container_lost(N)
+    for _, variant in ipairs({"arrived", "pending", "gone"}) do
         local f = gone_world(N, "container"); local a = f.adapter
+        f.area.m_lVertSortBack = {60}
         local command, witness = witnessed_start(f)
-        assert(witness.ground == true and witness.settle == 1, variant)
+        assert(witness.settle == 1, variant)
         leave(f); f.boundary()
         local receipt = assert(a:observe(command))
         assert(receipt.parked == 1 and a.pending == nil, variant)
-        if variant == "lost" then table.remove(f.queue, 1) else f.update() end
-        if variant == "back" then f.area.m_lVertSortBack[#f.area.m_lVertSortBack + 1] = 60 end
+        if variant == "arrived" then f.update() else table.remove(f.queue, 1) end
+        if variant == "gone" then f.area.m_lVertSortBack = {} end
         come_back(f); f.boundary()
         receipt = assert(read_only(f, function() return a:settle_parked(settle_request(f, witness)) end))
-        if variant == "arrived" then assert(receipt.arrived == 1 and receipt.holder == "ground", variant)
-        else assert(receipt.arrived == 0 and receipt.holder == nil, variant) end
-        assert(#f.calls == 2, variant)
+        if variant == "arrived" then
+            assert(receipt.arrived == 1 and receipt.holder == "container" and receipt.lost == nil, variant)
+        elseif variant == "gone" then
+            assert(receipt.arrived == 0 and receipt.holder == nil and receipt.lost == 1, variant)
+        else
+            assert(receipt.arrived == 0 and receipt.holder == nil and receipt.lost == nil, variant)
+        end
     end
 end
 -- A quest reward's recipient is in the party: it is followed into any area

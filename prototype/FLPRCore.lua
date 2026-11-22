@@ -559,7 +559,8 @@ function Controller:restore()
         local disposition = expected[index] == -1 and Core.PHASE.kept or
             (expected[index] == 0 and Core.PHASE.lost or nil)
         if self:_get(name("a", index)) ~= expected[index] or (disposition and phase ~= disposition) or
-            (not disposition and not integer(phase, 0, 4) and phase ~= Core.PHASE.parked) then
+            (not disposition and not integer(phase, 0, 4) and phase ~= Core.PHASE.parked and
+                phase ~= Core.PHASE.lost) then
             return nil, "ASSIGNMENT_INVALID"
         end
         if phase == Core.PHASE.held and not holding_target(frozen, shape, expected[index]) then
@@ -601,11 +602,11 @@ function Controller:restore()
             return nil, "JOURNAL_INVALID"
         end
         local phase = self:_phase(journal == 1 and "s" or "d", index)
-        -- Phase 2 (or held or parked, for deliveries) means the observation was
+        -- Phase 2 (or held, parked or lost, for deliveries) means the observation was
         -- committed just before a save cut off journal clearing. Restore only
         -- cleans that journal; never repeats.
         if phase ~= 1 and phase ~= 2 and phase ~= 3 and phase ~= Core.PHASE.held and
-            not (journal == 2 and phase == Core.PHASE.parked) then
+            not (journal == 2 and (phase == Core.PHASE.parked or phase == Core.PHASE.lost)) then
             return nil, "JOURNAL_INVALID"
         end
         if pending_sources + pending_rewards ~= (phase == 1 and 1 or 0) then return nil, "JOURNAL_INVALID" end
@@ -731,6 +732,23 @@ end
 function Controller:begin_source(index, witness) return self:_begin(1, index, witness) end
 function Controller:begin_delivery(index, witness) return self:_begin(2, index, witness) end
 
+-- Marks a pending delivery as lost when its recipient or container is permanently
+-- gone before placement (e.g. a creature died leaving no corpse, or a container
+-- was removed by another mod).
+function Controller:lose_delivery(index)
+    if not self:_active() then return nil, "INACTIVE" end
+    if self:_get(G.journal) ~= 0 then return nil, "MUTATION_PENDING" end
+    if not integer(index, 1, #self.shape.units) then return nil, "INDEX_INVALID" end
+    if self:_phase("d", index) ~= Core.PHASE.pending then return nil, "ALREADY_ATTEMPTED" end
+    local source_index = self.shape.units[index].source
+    local phase = self:_phase("s", source_index)
+    if phase == Core.PHASE.protected then
+        if not lease_active(self.source_guards[source_index]) then return nil, "SOURCE_GUARD_INACTIVE" end
+    elseif phase ~= Core.PHASE.confirmed then return nil, "SOURCE_NOT_SUPPRESSED" end
+    self:_set_phase("d", index, Core.PHASE.lost)
+    return true
+end
+
 function Controller:pending_observation()
     if not self:_active() then return nil, "INACTIVE" end
     local kind, index = self:_get(G.journal), self:_get(G.index)
@@ -771,7 +789,10 @@ function Controller:observe(receipt)
         if valid and receipt.removed == source.quantity and receipt.remaining == 0 then
             outcome = Core.PHASE.confirmed
         end
-    elseif valid and receipt.created == 1 and receipt.nonce_bound_instance == 1 then
+    elseif valid and receipt.lost == 1 and receipt.created == 0 and receipt.nonce_bound_instance == nil and
+        receipt.lootable == nil and receipt.held == nil then
+        outcome = Core.PHASE.lost
+    elseif valid and receipt.created == 1 and receipt.nonce_bound_instance == 1 and receipt.lost == nil then
         -- The host must prove THIS nonce's new instance, not an old matching
         -- copy or just a count increase. Confirmation also needs lootability;
         -- a holding target may instead report the instance as held.
@@ -900,6 +921,7 @@ function Controller:confirm_parked(receipt)
     end
     local holder = receipt.holder
     if not same_payload(receipt.payload, expected.payload) or (receipt.arrived ~= 0 and receipt.arrived ~= 1) or
+        (receipt.lost ~= nil and (receipt.lost ~= 1 or receipt.arrived ~= 0 or holder ~= nil)) or
         (receipt.arrived == 1 and holder ~= "creature" and holder ~= "party" and holder ~= "ground" and
          holder ~= "container" and holder ~= "store") then return nil, "PARKED_SETTLE_UNPROVEN" end
     local selected = self:_get(name("a", index))
@@ -907,8 +929,8 @@ function Controller:confirm_parked(receipt)
         (holder == "store") ~= (target_kind(self.manifest, self.shape, selected) == "store")) then
         return nil, "PARKED_SETTLE_UNPROVEN"
     end
-    local outcome = receipt.arrived == 0 and Core.PHASE.pending or
-        (holder == "creature" and Core.PHASE.held or Core.PHASE.confirmed)
+    local outcome = receipt.lost == 1 and Core.PHASE.lost or (receipt.arrived == 0 and Core.PHASE.pending or
+        (holder == "creature" and Core.PHASE.held or Core.PHASE.confirmed))
     self.parked_requests[index] = nil
     if outcome == Core.PHASE.held and self:_get(G.provenance) == 1 then
         -- A held reward keeps an identity of its own (restore); the delivery's

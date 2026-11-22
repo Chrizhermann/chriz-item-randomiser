@@ -116,8 +116,8 @@ class OfferedPlaceTests(SpecialPlaceGame):
         boss = {row["id"]: special_places.place(row)
                 for row in build_template("bg1-boss-loot", targets="extended")["targets"]}
         for alias, original in (("bg1:boss-loot:mode2:target:46", "bg1:mode2:target:16"),
-                                ("bg1:boss-loot:mode2:target:71", "bg1:mode2:target:20"),
-                                ("bg1:boss-loot:mode2:target:291", "bg1:mode2:target:136"),
+                                ("bg1:boss-loot:mode2:target:69", "bg1:mode2:target:20"),
+                                ("bg1:boss-loot:mode2:target:287", "bg1:mode2:target:136"),
                                 ("bg1:boss-loot:mode2:target:47", "bg1:mode2:target:22")):
             self.assertIsNotNone(own[original])
             self.assertEqual(boss[alias], own[original])

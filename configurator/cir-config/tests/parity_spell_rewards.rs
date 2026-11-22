@@ -8,7 +8,6 @@ mod common;
 
 use cir_config::py::{put_u16, put_u32};
 use cir_config::spell_rewards::EFFECT_OFFSET;
-use common::builders::{pinned, sha};
 
 const SCENARIO: &str = "spell_rewards";
 
@@ -43,33 +42,24 @@ pub fn spell_fixture() -> Vec<u8> {
     data
 }
 
-fn expected_patch(original: &[u8]) -> Vec<u8> {
+fn expected_patch(original: &[u8], offset: usize) -> Vec<u8> {
     let mut expected = original.to_vec();
-    put_u16(&mut expected, EFFECT_OFFSET, 402);
-    expected[EFFECT_OFFSET + 0x14..EFFECT_OFFSET + 0x1C].copy_from_slice(b"FLPRKEY\0");
+    put_u16(&mut expected, offset, 402);
+    expected[offset + 0x14..offset + 0x1C].copy_from_slice(b"FLPRKEY\0");
     expected
 }
 
-#[test]
-fn builder_matches_the_pinned_synthetic_hashes() {
-    let original = spell_fixture();
-    assert_eq!(sha(&original), pinned(SCENARIO, "spell_rewards", "ORIGINAL_SHA256"));
-    assert_eq!(sha(&expected_patch(&original)), pinned(SCENARIO, "spell_rewards", "PATCHED_SHA256"));
-}
-
-/// test_static_patch_changes_only_opcode_and_callback_resource_and_reexports,
-/// with ORIGINAL_SHA256/PATCHED_SHA256 patched to the synthetic spell.
-#[cfg(feature = "parity-overrides")]
+/// test_static_patch_changes_only_opcode_and_callback_resource_and_reexports.
 #[test]
 fn static_patch_changes_only_opcode_and_callback_resource_and_reexports() {
     use cir_config::error::ErrorKind;
     use cir_config::spell_rewards::{original_key_spell, patch_key_spell};
-    common::setup(SCENARIO);
     let original = spell_fixture();
-    let expected = expected_patch(&original);
+    let expected = expected_patch(&original, EFFECT_OFFSET);
     let result = patch_key_spell(&original).unwrap();
     assert_eq!(result, expected);
     assert_eq!(patch_key_spell(&result).unwrap(), result);
+    assert_eq!(original_key_spell(&original).unwrap(), original);
     assert_eq!(original_key_spell(&result).unwrap(), original);
     assert_eq!(result[EFFECT_OFFSET + 2..EFFECT_OFFSET + 0x14], original[EFFECT_OFFSET + 2..EFFECT_OFFSET + 0x14]);
     assert_eq!(result[..EFFECT_OFFSET], original[..EFFECT_OFFSET]);
@@ -77,5 +67,25 @@ fn static_patch_changes_only_opcode_and_callback_resource_and_reexports() {
     let changed = [&result[..result.len() - 1], b"changed"].concat();
     let error = patch_key_spell(&changed).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Profile);
-    assert!(error.message.contains("changed"), "{}", error.message);
+    assert!(error.message.contains("layout"), "{}", error.message);
+
+    // Mod-edited SPL V1 with changed header and shifted effect table still patches cleanly.
+    let mut shifted = vec![0u8; 442];
+    shifted[..114].copy_from_slice(&original[..114]);
+    shifted[0x34] ^= 1;
+    put_u32(&mut shifted, 0x64, 114);
+    put_u16(&mut shifted, 0x68, 1);
+    put_u32(&mut shifted, 0x6A, 154);
+    shifted[114..154].copy_from_slice(&original[114..154]);
+    put_u16(&mut shifted, 114 + 0x1E, 6);
+    put_u16(&mut shifted, 154, 99);
+    shifted[154 + 48..].copy_from_slice(&original[154..]);
+    let shifted_off = EFFECT_OFFSET + 48;
+    let patched_shifted = patch_key_spell(&shifted).unwrap();
+    assert_eq!(patched_shifted[..shifted_off], shifted[..shifted_off]);
+    assert_eq!(patched_shifted[shifted_off + 2..shifted_off + 0x14], shifted[shifted_off + 2..shifted_off + 0x14]);
+    assert_eq!(patched_shifted[shifted_off + 0x1C..], shifted[shifted_off + 0x1C..]);
+    assert_eq!(&patched_shifted[shifted_off..shifted_off + 2], &402u16.to_le_bytes());
+    assert_eq!(&patched_shifted[shifted_off + 0x14..shifted_off + 0x1C], b"FLPRKEY\0");
+    assert_eq!(original_key_spell(&patched_shifted).unwrap(), shifted);
 }

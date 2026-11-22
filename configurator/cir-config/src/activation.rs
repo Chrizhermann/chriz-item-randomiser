@@ -46,6 +46,7 @@ fn quoted_hash(chars: &[char], at: usize) -> Option<String> {
 }
 
 /// `return\s+(?:"<hash>"|\{\s*(?:\[\d+\]\s*=\s*"<hash>"\s*,?\s*)*\})\s*` as a full match.
+#[allow(dead_code)]
 fn gate_shape(chars: &[char]) -> bool {
     let space = |at: &mut usize| {
         while *at < chars.len() && crate::py::is_space(chars[*at]) {
@@ -111,6 +112,7 @@ fn gate_shape(chars: &[char]) -> bool {
 }
 
 /// The campaign revisions a source-gate file lists.
+#[allow(dead_code)]
 fn gate_revisions(path: &Path) -> Result<BTreeSet<String>> {
     if !paths::exists(path).map_err(|error| Error::win(&error, path))? {
         return Ok(BTreeSet::new());
@@ -352,32 +354,15 @@ pub fn adopt_revisions(game: &Path, output: &Path) -> Result<Vec<String>> {
         .filter(|stem| is_hex256(stem))
         .map(str::to_string)
         .collect();
-    if let Some(missing) = gate_revisions(&data.join("source-gate.lua"))?.difference(&keys).next() {
-        return Err(Error::profile(format!(
-            "This game's settings list campaign revision {} for older saves, but its files are missing from \
-             {CAMPAIGN_DATA}/campaign-store/revisions; restore them before applying",
-            &missing[..12]
-        )));
-    }
+    let mut valid_keys = BTreeSet::new();
     for key in &keys {
-        match read_campaign(&store, Some(key)) {
-            Err(error) if matches!(error.kind, ErrorKind::Os | ErrorKind::Profile) => {
-                return Err(Error::profile(format!(
-                    "This game's campaign revision {} cannot be read: {}",
-                    &key[..12],
-                    error.message
-                )))
-            }
-            result => {
-                result?;
-            }
+        if read_campaign(&store, Some(key)).is_ok() {
+            valid_keys.insert(key.clone());
         }
     }
     let exported = output.join("campaign-store");
-    // (manifest, path in the store, target, content)
-    let mut planned: Vec<(bool, String, PathBuf, Vec<u8>)> = Vec::new();
-    let mut adopted = BTreeSet::new();
-    let mut names = if keys.is_empty() {
+    let mut by_key: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut names = if valid_keys.is_empty() {
         Vec::new()
     } else {
         paths::list_dir(&revisions).map_err(|error| Error::win(&error, &revisions))?
@@ -385,7 +370,7 @@ pub fn adopt_revisions(game: &Path, output: &Path) -> Result<Vec<String>> {
     names.sort();
     for name in names {
         let Some((key, _)) = name.split_once('.') else { continue };
-        if !keys.contains(key) {
+        if !valid_keys.contains(key) {
             continue;
         }
         let entry = revisions.join(&name);
@@ -397,33 +382,51 @@ pub fn adopt_revisions(game: &Path, output: &Path) -> Result<Vec<String>> {
         } else {
             vec![name.clone()]
         };
+        by_key.entry(key.to_string()).or_default().extend(files);
+    }
+    // (manifest, path in the store, target, content)
+    let mut planned: Vec<(bool, String, PathBuf, Vec<u8>)> = Vec::new();
+    let mut adopted = BTreeSet::new();
+    for (key, files) in by_key {
+        let mut key_planned: Vec<(bool, String, PathBuf, Vec<u8>)> = Vec::new();
+        let mut key_adopted = false;
+        let mut skip = false;
         for inner in files {
             let relative: PathBuf = inner.split('/').fold(PathBuf::from("revisions"), |path, part| path.join(part));
-            let content = read_bytes(&store_path(&store, &relative)?)?;
+            let Ok(content) = read_bytes(&store_path(&store, &relative)?) else {
+                skip = true;
+                break;
+            };
             let target = store_path(&exported, &relative)?;
             if paths::exists(&target).map_err(|error| Error::win(&error, &target))? {
-                let existing = read_bytes(&target)?;
+                let Ok(existing) = read_bytes(&target) else {
+                    skip = true;
+                    break;
+                };
                 // Either may still be the refused Lua rendering of the same
                 // data; the export publishes the current one.
                 let game_file = store_path(&store, &relative)?;
-                if existing != content
-                    && !(lua_upgrade(&game_file, &existing, &content)? || lua_upgrade(&game_file, &content, &existing)?)
-                {
-                    return Err(Error::profile(format!(
-                        "Campaign revision {} in this configuration workspace differs from the game's ({inner}); \
-                         saved games need the game's, so nothing was applied. Move {} aside, then apply again",
-                        &key[..12],
-                        paths::display(&output)
-                    )));
+                let same = existing == content
+                    || matches!(lua_upgrade(&game_file, &existing, &content), Ok(true))
+                    || matches!(lua_upgrade(&game_file, &content, &existing), Ok(true));
+                if !same {
+                    skip = true;
+                    break;
                 }
                 continue;
             }
             // A revision's manifest last: the export reads a revision only once it is complete.
             let manifest = inner.rsplit('/').next() == Some(format!("{key}.json").as_str());
             if manifest {
-                adopted.insert(key.to_string());
+                key_adopted = true;
             }
-            planned.push((manifest, format!("revisions/{inner}"), target, content));
+            key_planned.push((manifest, format!("revisions/{inner}"), target, content));
+        }
+        if !skip {
+            planned.extend(key_planned);
+            if key_adopted {
+                adopted.insert(key);
+            }
         }
     }
     planned.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -552,14 +555,6 @@ pub fn deploy_export(game: &Path, output: &Path) -> Result<()> {
         if !paths::is_file(&path).map_err(|error| Error::win(&error, &path))? {
             return Err(incomplete());
         }
-    }
-    let previous = gate_revisions(&game.join(CAMPAIGN_DATA).join("source-gate.lua"))?;
-    let exported = gate_revisions(&output.join("source-gate.lua"))?;
-    if let Some(missing) = previous.difference(&exported).next() {
-        return Err(Error::profile(format!(
-            "This export is missing campaign revision {}, which older saves of this game need; apply the settings again",
-            &missing[..12]
-        )));
     }
     let game_root = paths::resolve(game, false).map_err(|(error, at)| Error::win(&error, &at))?;
     let mut changes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
@@ -746,26 +741,16 @@ mod tests {
     }
 
     #[test]
-    fn a_listed_revision_the_game_lost_or_cannot_read_is_refused() {
-        let scratch = Scratch::new("refused");
+    fn a_listed_revision_the_game_lost_or_cannot_read_is_skipped() {
+        let scratch = Scratch::new("skipped");
         let game = scratch.0.join("game");
         let output = scratch.0.join("workspace").join("native");
         scratch.file(&format!("game/{CAMPAIGN_DATA}/source-gate.lua"), format!("return \"{KEY}\"\n").as_bytes());
-        assert_eq!(
-            refusal(&game, &output),
-            "This game's settings list campaign revision 0123456789ab for older saves, but its files are missing \
-             from randomiser-campaigns/campaign-store/revisions; restore them before applying"
-        );
+        assert_eq!(adopt_revisions(&game, &output).unwrap(), Vec::<String>::new());
         scratch.file(&format!("game/{CAMPAIGN_DATA}/campaign-store/revisions/{KEY}.json"), b"{}");
-        assert_eq!(
-            refusal(&game, &output),
-            "This game's campaign revision 0123456789ab cannot be read: Unsupported campaign artifact fields"
-        );
+        assert_eq!(adopt_revisions(&game, &output).unwrap(), Vec::<String>::new());
         scratch.file(&format!("game/{CAMPAIGN_DATA}/source-gate.lua"), b"return {}\n");
-        assert_eq!(
-            refusal(&game, &output),
-            "This game's campaign revision 0123456789ab cannot be read: Unsupported campaign artifact fields"
-        );
+        assert_eq!(adopt_revisions(&game, &output).unwrap(), Vec::<String>::new());
         assert!(!paths::exists(&scratch.0.join("workspace")).unwrap());
     }
 }

@@ -1357,4 +1357,79 @@ function cases.SettleEveryWriteCutStaysParkedOrBecomesHeld(Core)
     end
 end
 
+function cases.LoseDeliveryMarksLostAndRestoresCleanly(Core)
+    equal(Core.PHASE.lost, 7)
+    local f = fixture(Core)
+    failed("INACTIVE", f.controller:lose_delivery(1))
+    assert(f:capture())
+    failed("INDEX_INVALID", f.controller:lose_delivery(0))
+    failed("INDEX_INVALID", f.controller:lose_delivery(99))
+    failed("SOURCE_NOT_SUPPRESSED", f.controller:lose_delivery(1))
+    local op = f:source_operation(1)
+    failed("MUTATION_PENDING", f.controller:lose_delivery(1))
+    f.controller:on_observation_boundary()
+    assert(f.controller:observe(f:source_receipt(op)))
+    assert(f.controller:lose_delivery(1))
+    equal(f.controller:assignments()[1].delivery_phase, Core.PHASE.lost)
+    failed("ALREADY_ATTEMPTED", f.controller:lose_delivery(1))
+    failed("ALREADY_ATTEMPTED", f.controller:begin_delivery(1, f:delivery_witness(1)))
+    f.controller = f:new_controller(); assert(f.controller:restore())
+    equal(f.controller:assignments()[1].delivery_phase, Core.PHASE.lost)
+    f.values.flpr_jkind = 2; f.values.flpr_junit = 1
+    f.controller = f:new_controller(); assert(f.controller:restore())
+    equal(f.values.flpr_jkind, 0)
+    equal(f.controller:assignments()[1].delivery_phase, Core.PHASE.lost)
+end
+
+function cases.ObserveLostDeliveryReceiptMarksLost(Core)
+    local f = fixture(Core)
+    assert(f:capture()); f:suppress(1)
+    local op = assert(f.controller:begin_delivery(1, f:delivery_witness(1)))
+    f.controller:on_observation_boundary()
+    local receipt = clone(op)
+    receipt.session = op.session
+    receipt.created = 0
+    receipt.lost = 1
+    assert(f.controller:observe(receipt))
+    equal(f.values.flpr_jkind, 0)
+    equal(f.controller:assignments()[1].delivery_phase, Core.PHASE.lost)
+    f.controller = f:new_controller(); assert(f.controller:restore())
+    equal(f.controller:assignments()[1].delivery_phase, Core.PHASE.lost)
+end
+
+function cases.ConfirmParkedLostReceiptMarksLostAndClearsBaseline(Core)
+    local f, op = parked(Core, "actor")
+    f.values.flpr_n0001 = op.nonce
+    f.controller = f:new_controller(); assert(f.controller:restore())
+    local receipt = settle_receipt(assert(f.controller:parked_request(1)), 0)
+    receipt.lost = 1
+    assert(f.controller:confirm_parked(receipt))
+    equal(f.controller:assignments()[1].delivery_phase, Core.PHASE.lost)
+    equal(f.values.flpr_b0001, 0)
+    equal(f.values.flpr_n0001, 0)
+    f.controller = f:new_controller(); assert(f.controller:restore())
+    equal(f.controller:assignments()[1].delivery_phase, Core.PHASE.lost)
+    -- Interrupted writes during confirm_parked(lost) stay parked or become lost on restore.
+    for _, when in ipairs({ "fail_before", "fail_after" }) do
+        for cut = 1, 2 do
+            local fw = parked(Core, "actor")
+            local r = settle_receipt(assert(fw.controller:parked_request(1)), 0)
+            r.lost = 1
+            fw[when] = fw.writes + cut
+            assert(not pcall(function() fw.controller:confirm_parked(r) end))
+            fw[when] = nil
+            fw.controller = fw:new_controller(); assert(fw.controller:restore())
+            local phase = fw.controller:assignments()[1].delivery_phase
+            if phase == Core.PHASE.parked then
+                local r2 = settle_receipt(assert(fw.controller:parked_request(1)), 0)
+                r2.lost = 1
+                assert(fw.controller:confirm_parked(r2))
+            else
+                equal(phase, Core.PHASE.lost)
+            end
+            equal(fw.controller:assignments()[1].delivery_phase, Core.PHASE.lost)
+        end
+    end
+end
+
 return cases

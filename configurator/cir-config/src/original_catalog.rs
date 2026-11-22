@@ -906,7 +906,7 @@ fn resolve_target(
                 .cloned()
                 .collect();
             row.insert("members", Value::from(members.clone()));
-            let matches = area_targets
+            let matches: Vec<&Value> = area_targets
                 .iter()
                 .copied()
                 .filter(|target| {
@@ -925,9 +925,15 @@ fn resolve_target(
                 |member: &String| scan.resources.contains(member.as_str()) && !scan.unreadable.contains(member.as_str());
             let carried = all.iter().any(installed);
             let staying = members.iter().any(installed);
+            let scs_missing_assassins = matches.is_empty()
+                && matches!(crate::py::lower(&raw).as_str(), "assassins1.flg" | "assassins2.flg");
             note_problem(
                 row,
-                if carried && !staying { CARRIER_GOES_MISSING } else { "group-requires-runtime-selection" },
+                if (carried && !staying) || scs_missing_assassins {
+                    CARRIER_GOES_MISSING
+                } else {
+                    "group-requires-runtime-selection"
+                },
             );
             matches
         }

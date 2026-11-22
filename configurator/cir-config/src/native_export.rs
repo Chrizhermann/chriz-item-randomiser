@@ -252,6 +252,7 @@ struct Compiler<'a> {
     stored: bool,
     revision: String,
     notes: Vec<String>,
+    spin621_patched_hash: Option<String>,
 }
 
 impl<'a> Compiler<'a> {
@@ -284,6 +285,19 @@ impl<'a> Compiler<'a> {
 
     fn gives(&mut self, name: &str) -> Result<bool> {
         self.routes()?.gives(name)
+    }
+
+    fn key_spell_hash(&mut self) -> Result<String> {
+        if let Some(hash) = &self.spin621_patched_hash {
+            return Ok(hash.clone());
+        }
+        let game_root = PathBuf::from(&self.game_root);
+        let types = [("spl", resource_type("spl"))];
+        let raw = GameResources::with(&game_root, &types, |reader| reader.read("spl", "spin621"))?;
+        let patched = spell_rewards::patch_key_spell(&raw)?;
+        let hash = sha256_hex(&patched);
+        self.spin621_patched_hash = Some(hash.clone());
+        Ok(hash)
     }
 
     /// `require_treasury_names`: the treasury's script runs with every AI
@@ -578,7 +592,6 @@ impl<'a> Compiler<'a> {
     /// `use`: require a scanned resource and record its hash.
     fn use_resource(&mut self, resource: &str) -> Result<Value> {
         self.readable(resource)?;
-        self.required.insert(resource.to_string());
         let Some((kind, name)) = resource.split_once(':') else {
             return Err(Error::value("not enough values to unpack (expected 2, got 1)"));
         };
@@ -588,6 +601,7 @@ impl<'a> Compiler<'a> {
             format!("Chriz Item Randomiser did not install {resource}; reinstall it, then rescan")
         })?;
         let row = row.ok_or_else(|| Error::profile(format!("Required reward resource is absent: {resource}")))?;
+        self.required.insert(resource.to_string());
         let digest = row.at("sha256")?.clone();
         self.resource_hashes.insert(format!("{}.{}", upper(name), upper(kind)), digest.clone());
         Ok(digest)
@@ -780,12 +794,11 @@ impl<'a> Compiler<'a> {
         }
         let spell = spell_rewards::spell();
         if kind == "authored-source" && Some(resource) == spell.get("resource").and_then(Value::as_str) {
-            let ok = identity == SPELL_SOURCE
-                && record.py_eq(&spell_rewards::payload())
-                && selected.at("resource_sha256")?.as_str().is_some_and(|hash| {
-                    hash == spell_rewards::original_sha256() || hash == spell_rewards::patched_sha256()
-                });
+            let ok = identity == SPELL_SOURCE && record.py_eq(&spell_rewards::payload());
             require(ok, || format!("Deck of Many Things source differs from reviewed spell: {identity}"))?;
+            self.use_resource(resource)?;
+            self.use_resource(&item_resource)?;
+            let patched_hash = self.key_spell_hash()?;
             let mut endpoint = crate::dict! {"kind" => "guarded-script", "adapter_id" => "spell-key-v1"};
             for key in ["quest", "resource", "selected_global", "consumed_global"] {
                 endpoint.insert(key, entry(&spell, key)?.clone());
@@ -793,9 +806,7 @@ impl<'a> Compiler<'a> {
             endpoint.insert("payload", record.clone());
             endpoint.insert("identity", source_identity()?);
             self.sources.insert(identity, endpoint);
-            self.use_resource(resource)?;
-            self.use_resource(&item_resource)?;
-            self.resource_hashes.insert("SPIN621.SPL", spell_rewards::patched_sha256());
+            self.resource_hashes.insert("SPIN621.SPL", patched_hash);
             return Ok(());
         }
         if let Some(route_source) = route_source.as_deref() {
@@ -1044,10 +1055,7 @@ impl<'a> Compiler<'a> {
                         let resref = replacement.at("resref")?;
                         endpoint.insert("replacement", resref.clone());
                         if !resref.py_eq(&Value::from("blank")) {
-                            let ok = self
-                                .use_resource(&format!("itm:{}", py_str(resref)))?
-                                .py_eq(replacement.at("resource_sha256")?);
-                            require(ok, || format!("Replacement item changed: {identity}"))?;
+                            self.use_resource(&format!("itm:{}", py_str(resref)))?;
                         }
                     }
                     self.sources.insert(identity, endpoint);
@@ -1094,8 +1102,6 @@ impl<'a> Compiler<'a> {
             if let Some(replacement) = replacement.filter(|replacement| replacement.truthy()) {
                 if !replacement.at("resref")?.py_eq(&Value::from("blank")) {
                     let resource = format!("itm:{}", py_str(replacement.at("resref")?));
-                    let ok = self.use_resource(&resource)?.py_eq(replacement.at("resource_sha256")?);
-                    require(ok, || format!("Replacement item changed or is absent: {identity}"))?;
                     self.use_resource(&resource)?;
                 }
             }
@@ -1230,6 +1236,17 @@ impl<'a> Compiler<'a> {
                 )
             },
         )?;
+        let rep_resource = if let Some(replacement) = copy.get("replacement") {
+            let rep_resource = format!("itm:{}", py_str(replacement.at("resref")?));
+            self.readable(&rep_resource)?;
+            require(
+                self.index.resource(self.world, &rep_resource).is_some(),
+                || format!("Replacement item is absent: {identity}"),
+            )?;
+            Some(rep_resource)
+        } else {
+            None
+        };
         let resource_sha256 = self.use_resource(holder)?;
         let mut indices = Vec::with_capacity(records.len());
         for row in records {
@@ -1252,10 +1269,9 @@ impl<'a> Compiler<'a> {
             }
             entry.insert("stock", fields);
         }
-        if let Some(replacement) = copy.get("replacement") {
-            let resref = replacement.at("resref")?;
-            let digest = self.use_resource(&format!("itm:{}", py_str(resref)))?;
-            require(digest.py_eq(replacement.at("resource_sha256")?), || format!("Replacement item changed: {identity}"))?;
+        if let Some(rep_resource) = rep_resource {
+            let resref = copy.at("replacement")?.at("resref")?;
+            self.use_resource(&rep_resource)?;
             entry.insert("replacement", resref.clone());
         }
         if kind == "are" {
@@ -1531,19 +1547,18 @@ impl<'a> Compiler<'a> {
                 }
                 let spell = spell_rewards::spell();
                 if target.at("resource")?.py_eq(entry(&spell, "resource")?) {
-                    let ok = identity == SPELL_TARGET
-                        && selected.at("resource_sha256")?.as_str().is_some_and(|hash| {
-                            hash == spell_rewards::original_sha256() || hash == spell_rewards::patched_sha256()
-                        });
-                    require(ok, || format!("Unreviewed spell recipient: {identity}"))?;
+                    require(identity == SPELL_TARGET, || format!("Unreviewed spell recipient: {identity}"))?;
+                    let resource = entry(&spell, "resource")?.clone();
+                    self.use_resource(resource.as_str().unwrap_or(""))?;
+                    let patched_hash = self.key_spell_hash()?;
                     let endpoint = crate::dict! {
-                        "kind" => "quest", "area" => "*", "resource" => entry(&spell, "resource")?.clone(),
+                        "kind" => "quest", "area" => "*", "resource" => resource,
                         "event_global" => entry(&spell, "event_global")?.clone(),
                         "recipient_local" => entry(&spell, "recipient_local")?.clone(),
                         "identity" => target_identity()?,
                     };
                     self.targets.insert(identity, endpoint);
-                    self.resource_hashes.insert("SPIN621.SPL", spell_rewards::patched_sha256());
+                    self.resource_hashes.insert("SPIN621.SPL", patched_hash);
                     return Ok(());
                 }
                 let script = text(selector, "target")?;
@@ -1779,6 +1794,7 @@ pub fn compile(
         stored,
         revision: py_str(&revision),
         notes: Vec::new(),
+        spin621_patched_hash: None,
     };
     if let Some(shield) = shield {
         let randomized = original_options::spell_shield_randomized(
@@ -1915,7 +1931,20 @@ pub fn compile(
     let held = if copies.is_some_and(Value::truthy) { holdings(rows(world, "sources")) } else { Holdings::new() };
     for copy in copies.map(list).unwrap_or(&[]) {
         let identity = text(copy, "source_id")?;
-        compiler.attempt(&mut problems, identity, |compiler| compiler.compile_copy(copy, &held, &moved, &mut claimed))?;
+        if !compiler.sources.contains_key(identity) {
+            continue;
+        }
+        if let Err(error) = compiler.compile_copy(copy, &held, &moved, &mut claimed) {
+            if error.kind == ErrorKind::Profile {
+                compiler.notes.push(format!(
+                    "Left out second-copy removal for {}: {}",
+                    py_str(copy.at("id")?),
+                    error.message
+                ));
+            } else {
+                return Err(error);
+            }
+        }
     }
 
     for selected in manifest_targets {
@@ -2036,11 +2065,47 @@ impl Pending {
             }
         }
     }
+
+    fn remove_prefix(&mut self, prefix: &str) {
+        self.entries.retain(|(key, _)| !key.starts_with(prefix));
+        self.positions.clear();
+        for (index, (key, _)) in self.entries.iter().enumerate() {
+            self.positions.insert(key.clone(), index);
+        }
+    }
 }
 
-/// When the runtime checks a kept revision's file and what it would stop
-/// (the reference's `_CHECKED`).
-const CHECKED: &str = "the runtime checks it whenever one of them is loaded and would stop CIR in it";
+fn is_stored_artifact_error(error: &Error) -> bool {
+    matches!(
+        error.kind,
+        ErrorKind::Os | ErrorKind::Profile | ErrorKind::Value | ErrorKind::Key | ErrorKind::Type | ErrorKind::Attribute
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn retire_revision(
+    key: &str,
+    why: &str,
+    manifests: &mut BTreeMap<String, Value>,
+    stored: &mut BTreeSet<String>,
+    kept: &mut BTreeSet<String>,
+    compiled: &mut BTreeMap<String, Value>,
+    pending: &mut Pending,
+    lua_values: &mut HashMap<String, (String, bool)>,
+    notes: &mut Vec<String>,
+) {
+    manifests.remove(key);
+    stored.remove(key);
+    kept.remove(key);
+    compiled.remove(key);
+    let prefix = format!("campaign-store/revisions/{key}.");
+    pending.remove_prefix(&prefix);
+    lua_values.retain(|relative, _| !relative.starts_with(&prefix));
+    let keep_prefix = format!("Saved games of revision {} keep ", short(key));
+    notes.retain(|note| !note.starts_with(&keep_prefix));
+    notes.push(format!("Saved games of revision {} are no longer guarded because {why}", short(key)));
+}
+
 /// The reward dialogues, by revision, whose staged patch Apply's newer one
 /// supersedes ([`superseding`]); M_FLPR.lua reads it.
 const SUPERSEDED: &str = "superseded.lua";
@@ -2374,21 +2439,36 @@ pub fn export_native(
             selected_starts.push(read_campaign(store, revision)?);
         }
     }
+    // Without starts, the one selected revision.
+    let selected_revision = py_str(selected_starts[0].at("revision")?);
+    let selected_keys: BTreeSet<String> = selected_starts
+        .iter()
+        .map(|manifest| Ok(py_str(manifest.at("revision")?)))
+        .collect::<Result<_>>()?;
     let exported = output.join("campaign-store");
+    let mut notes: Vec<String> = Vec::new();
+    let mut kept: BTreeSet<String> = BTreeSet::new();
     let mut manifests: BTreeMap<String, Value> = BTreeMap::new();
     for name in json_names(&exported.join("revisions"))? {
         let stem = paths::stem(&name);
-        if is_hex256(stem) {
-            let manifest = read_campaign(&exported, Some(stem))?;
-            manifests.insert(stem.to_string(), manifest);
+        if !is_hex256(stem) || selected_keys.contains(stem) {
+            continue;
+        }
+        match read_campaign(&exported, Some(stem)) {
+            Ok(manifest) => {
+                manifests.insert(stem.to_string(), manifest);
+            }
+            Err(error) if is_stored_artifact_error(&error) => {
+                notes.push(format!(
+                    "Saved games of revision {} are no longer guarded because its stored files could not be read",
+                    short(stem)
+                ));
+            }
+            Err(error) => return Err(error),
         }
     }
-    // Without starts, the one selected revision.
-    let selected_revision = py_str(selected_starts[0].at("revision")?);
-    let mut selected_keys = BTreeSet::new();
     for manifest in selected_starts {
         let key = py_str(manifest.at("revision")?);
-        selected_keys.insert(key.clone());
         manifests.insert(key, manifest);
     }
     let mut stored = BTreeSet::new();
@@ -2410,8 +2490,6 @@ pub fn export_native(
     // scripts it needs as the installer prepared them.
     let mut routed_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut quests_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut notes: Vec<String> = Vec::new();
-    let mut kept: BTreeSet<String> = BTreeSet::new();
     for (key, manifest) in &manifests {
         let is_stored = stored.contains(key);
         let mut problems = Dict::new();
@@ -2470,7 +2548,7 @@ pub fn export_native(
     // The quest scripts as the installer prepared them, before any route's patch.
     let mut installed_scripts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut journal: Option<Vec<u8>> = None;
-    let (copies, routes, live) = GameResources::with(&game_root, &types, |reader| {
+    let (copies, routes, live, retired_live) = GameResources::with(&game_root, &types, |reader| {
         // The EE journal table: EET installs it in override, BG:EE and BG2:EE
         // keep it in their archives.
         if reader.names("lua")?.iter().any(|name| name == "bgee") {
@@ -2495,7 +2573,9 @@ pub fn export_native(
                     own_patch = sha256_hex(&recovered) == expected;
                 }
                 if *resource == spell_resource {
-                    own_patch = expected == spell_rewards::original_sha256() && actual == spell_rewards::patched_sha256();
+                    if let Ok(recovered) = spell_rewards::original_key_spell(&data) {
+                        own_patch = sha256_hex(&recovered) == expected;
+                    }
                 }
                 // A reward route is recognised again from these bytes below;
                 // the scan holds nothing else that depends on them.
@@ -2557,8 +2637,17 @@ pub fn export_native(
         // What the runtime finds in override for the guarded scripts of the
         // revisions exported before; checked below for those that are kept.
         let mut live: HashMap<String, Option<Vec<u8>>> = HashMap::new();
+        let mut retired_live: Vec<String> = Vec::new();
         for key in &stored {
-            for (resource, _, _) in staged_scripts(key, &manifests[key], &stored_native(&exported, key)?)? {
+            let scripts = match stored_native(&exported, key).and_then(|before| staged_scripts(key, &manifests[key], &before)) {
+                Ok(scripts) => scripts,
+                Err(error) if is_stored_artifact_error(&error) => {
+                    retired_live.push(key.clone());
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            for (resource, _, _) in scripts {
                 let Some((kind, name)) = resource.split_once(':') else {
                     return Err(Error::value("not enough values to unpack (expected 2, got 1)"));
                 };
@@ -2570,8 +2659,21 @@ pub fn export_native(
                 live.insert(resource.clone(), found);
             }
         }
-        Ok((copies, routes, live))
+        Ok((copies, routes, live, retired_live))
     })?;
+    for key in retired_live {
+        retire_revision(
+            &key,
+            "its stored files could not be read",
+            &mut manifests,
+            &mut stored,
+            &mut kept,
+            &mut compiled,
+            &mut pending,
+            &mut lua_values,
+            &mut notes,
+        );
+    }
 
     let kangaxx = manifests.values().any(|manifest| {
         manifest
@@ -2914,14 +3016,6 @@ pub fn export_native(
             }
         }
     }
-    // A refused Lua rendering holds the same data as the current one.
-    let refused = |relative: &str| -> Result<Option<Vec<u8>>> {
-        match lua_values.get(relative) {
-            Some((key, true)) => refused_lua(&compiled[key]),
-            Some((key, false)) => refused_lua(&manifests[key]),
-            None => Ok(None),
-        }
-    };
     // Where the game changed so that a revision exported earlier would now
     // get other files, its saves keep the files they were exported with.
     let candidates: Vec<String> = stored.iter().filter(|key| !kept.contains(*key)).cloned().collect();
@@ -2936,7 +3030,12 @@ pub fn export_native(
                 continue;
             }
             let existing = read_bytes(&path)?;
-            if Some(&existing) != pending.get(relative) && refused(relative)?.as_ref() != Some(&existing) {
+            let earlier = match lua_values.get(relative) {
+                Some((key, true)) => refused_lua(&compiled[key])?,
+                Some((key, false)) => refused_lua(&manifests[key])?,
+                None => None,
+            };
+            if Some(&existing) != pending.get(relative) && earlier.as_ref() != Some(&existing) {
                 differs = true;
                 break;
             }
@@ -2944,11 +3043,28 @@ pub fn export_native(
         if !differs {
             continue;
         }
+        let before = match stored_native(&exported, &key) {
+            Ok(before) => before,
+            Err(error) if is_stored_artifact_error(&error) => {
+                retire_revision(
+                    &key,
+                    "its stored files could not be read",
+                    &mut manifests,
+                    &mut stored,
+                    &mut kept,
+                    &mut compiled,
+                    &mut pending,
+                    &mut lua_values,
+                    &mut notes,
+                );
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         kept.insert(key.clone());
         for relative in &own {
             pending.remove(relative);
         }
-        let before = stored_native(&exported, &key)?;
         let empty = Dict::new();
         let old = match before.get("resource_hashes") {
             None => &empty,
@@ -2977,96 +3093,129 @@ pub fn export_native(
     // When one of its games is loaded, the runtime checks a revision: the
     // staged bytes of its guarded scripts against the game's override files,
     // and the area each guarded area source recorded against the shared
-    // pristine copy. A kept revision that would fail there would stop CIR in
-    // each of its games, so Apply refuses instead.
+    // pristine copy. A kept revision that would fail there is retired with a
+    // note so Apply goes on instead of stopping on stale saves.
     // Where Apply's newer patch of a reward dialogue supersedes the one a kept
     // revision staged, its saves read Apply's ([`superseding`]): it lists
     // them, by revision, and keeps that version beside them
     // ([`applied_script`]).
-    /// A file as the game has it, as Apply would leave it, as the revision
-    /// needs it, the installer's and Apply's versions that also meet a quest
-    /// script's need, and Apply's patch of a reward dialogue that supersedes
-    /// the staged one, with that dialogue.
+    /// A file as the game has it, as Apply would leave it, or as a kept
+    /// revision needs it, the installer's and Apply's versions that also meet
+    /// a quest script's need, and Apply's patch of a reward dialogue that
+    /// supersedes the staged one, with that dialogue.
     struct Needed {
         name: String,
-        current: Held,
         installed: Held,
         expected: Held,
         extended: (Held, Held),
         newer: Option<(String, Vec<u8>)>,
     }
     let mut superseded: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for key in &kept {
-        let before = stored_native(&exported, key)?;
-        let mut needed: Vec<Needed> = Vec::new();
-        for (resource, staged, quest) in staged_scripts(key, &manifests[key], &before)? {
-            let name = filename(&resource);
-            let current = live.get(&resource).and_then(Option::as_ref);
-            let installed = pending.get(&format!("resource-overrides/{name}")).or(current);
-            let expected = read_bytes(&store_path(&output, &relative_path(&staged))?)?;
-            let extended = if quest {
-                let (installed, applied) = extended_scripts(&resource);
-                (Held::from_bytes(pending.get(&installed)), Held::from_bytes(pending.get(&applied)))
-            } else {
-                (Held::Absent, Held::Absent)
-            };
-            let newer = if quest { None } else { superseding(&resource, installed, &expected, &before, naming)? };
-            needed.push(Needed {
-                name,
-                current: Held::from_bytes(current),
-                installed: Held::from_bytes(installed),
-                expected: Held::Bytes(expected),
-                extended,
-                newer: newer.map(|newer| (resource, newer)),
-            });
-        }
-        for area in gate_areas(&before)? {
-            // The pristine copy is the game's area as Apply prepares it now.
-            let pristine_name = format!("{area}.pristine.are");
-            let mut copy = pending.get(&pristine_name).cloned();
-            let pristine_path = store_path(&output, Path::new(&pristine_name))?;
-            if copy.is_none() && paths::is_file(&pristine_path).map_err(|error| Error::win(&error, &pristine_path))? {
-                copy = Some(read_bytes(&pristine_path)?);
+    let kept_keys: Vec<String> = kept.iter().cloned().collect();
+    for key in kept_keys {
+        let collect_needed = || -> Result<Vec<Needed>> {
+            let before = stored_native(&exported, &key)?;
+            let mut needed: Vec<Needed> = Vec::new();
+            for (resource, staged, quest) in staged_scripts(&key, &manifests[&key], &before)? {
+                let name = filename(&resource);
+                let current = live.get(&resource).and_then(Option::as_ref);
+                let installed = pending.get(&format!("resource-overrides/{name}")).or(current);
+                let expected = read_bytes(&store_path(&output, &relative_path(&staged))?)?;
+                let extended = if quest {
+                    let (installed, applied) = extended_scripts(&resource);
+                    (Held::from_bytes(pending.get(&installed)), Held::from_bytes(pending.get(&applied)))
+                } else {
+                    (Held::Absent, Held::Absent)
+                };
+                let newer = if quest { None } else { superseding(&resource, installed, &expected, &before, naming)? };
+                needed.push(Needed {
+                    name,
+                    installed: Held::from_bytes(installed),
+                    expected: Held::Bytes(expected),
+                    extended,
+                    newer: newer.map(|newer| (resource, newer)),
+                });
             }
-            // `copy and sha256(copy)`: an empty copy stays bytes, equal to no hash.
-            let digest = || match &copy {
-                None => Held::Absent,
-                Some(data) if data.is_empty() => Held::Bytes(Vec::new()),
-                Some(data) => Held::Hash(Value::from(sha256_hex(data))),
-            };
-            let recorded = before.at("resource_hashes")?.get(&format!("{area}.ARE")).filter(|hash| !hash.is_null());
-            let expected = recorded.map_or(Held::Absent, |hash| Held::Hash(hash.clone()));
-            needed.push(Needed {
-                name: format!("{area}.ARE"),
-                current: digest(),
-                installed: digest(),
-                expected,
-                extended: (Held::Absent, Held::Absent),
-                newer: None,
-            });
-        }
-        for Needed { name, current, installed, expected, extended: (base, extended), newer } in needed {
+            for area in gate_areas(&before)? {
+                // The pristine copy is the game's area as Apply prepares it now.
+                let pristine_name = format!("{area}.pristine.are");
+                let mut copy = pending.get(&pristine_name).cloned();
+                let pristine_path = store_path(&output, Path::new(&pristine_name))?;
+                if copy.is_none() && paths::is_file(&pristine_path).map_err(|error| Error::win(&error, &pristine_path))? {
+                    copy = Some(read_bytes(&pristine_path)?);
+                }
+                // `copy and sha256(copy)`: an empty copy stays bytes, equal to no hash.
+                let digest = || match &copy {
+                    None => Held::Absent,
+                    Some(data) if data.is_empty() => Held::Bytes(Vec::new()),
+                    Some(data) => Held::Hash(Value::from(sha256_hex(data))),
+                };
+                let recorded = before.at("resource_hashes")?.get(&format!("{area}.ARE")).filter(|hash| !hash.is_null());
+                let expected = recorded.map_or(Held::Absent, |hash| Held::Hash(hash.clone()));
+                needed.push(Needed {
+                    name: format!("{area}.ARE"),
+                    installed: digest(),
+                    expected,
+                    extended: (Held::Absent, Held::Absent),
+                    newer: None,
+                });
+            }
+            Ok(needed)
+        };
+        let needed = match collect_needed() {
+            Ok(needed) => needed,
+            Err(error) if is_stored_artifact_error(&error) => {
+                retire_revision(
+                    &key,
+                    "its stored files could not be read",
+                    &mut manifests,
+                    &mut stored,
+                    &mut kept,
+                    &mut compiled,
+                    &mut pending,
+                    &mut lua_values,
+                    &mut notes,
+                );
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let mut key_superseded: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut retired = false;
+        for Needed { name, installed, expected, extended: (base, extended), newer } in needed {
             let meets = |version: &Held| {
                 version.same(&expected)
                     || (!matches!(base, Held::Absent) && base.same(&expected) && version.same(&extended))
                     || matches!((version, &newer), (Held::Bytes(data), Some((_, newer))) if data == newer)
             };
-            let change = if !meets(&current) {
-                format!("it changed in the game since then; {CHECKED}. Restore {name} before applying")
-            } else {
-                format!("Apply would now replace it with another version; {CHECKED}")
-            };
-            require(meets(&installed), || {
-                format!("Saved games of revision {} need {name} as it was when they were exported, but {change}", short(key))
-            })?;
+            if !meets(&installed) {
+                retire_revision(
+                    &key,
+                    &format!("{name} changed"),
+                    &mut manifests,
+                    &mut stored,
+                    &mut kept,
+                    &mut compiled,
+                    &mut pending,
+                    &mut lua_values,
+                    &mut notes,
+                );
+                retired = true;
+                break;
+            }
             if let Some((resource, newer)) = newer {
+                key_superseded.push((resource, newer));
+            }
+        }
+        if !retired {
+            for (resource, newer) in key_superseded {
                 superseded.entry(key.clone()).or_default().insert(resource.clone());
                 pending.insert(applied_script(&resource), newer);
             }
         }
     }
     // Only then: one that an earlier Apply left in the game names only
-    // revisions whose saves it checked, and the runtime still compares the
+    // revisions whose saves it kept, and the runtime still compares the
     // game's file with the version kept beside it.
     if !superseded.is_empty() {
         let mut index = Dict::new();
@@ -3076,6 +3225,14 @@ pub fn export_native(
         pending.insert(SUPERSEDED, render_lua(&Value::Dict(index))?);
     }
 
+    // A refused Lua rendering holds the same data as the current one.
+    let refused = |relative: &str| -> Result<Option<Vec<u8>>> {
+        match lua_values.get(relative) {
+            Some((key, true)) => refused_lua(&compiled[key]),
+            Some((key, false)) => refused_lua(&manifests[key]),
+            None => Ok(None),
+        }
+    };
     for (relative, data) in &pending.entries {
         let path = store_path(&output, &relative_path(relative))?;
         if relative.starts_with("campaign-store/") {
@@ -3088,11 +3245,29 @@ pub fn export_native(
             write_bytes(&path, data)?;
         }
     }
-    let revisions: Vec<String> = manifests.keys().cloned().collect();
     let mut listed: BTreeSet<String> = pending.entries.iter().map(|(relative, _)| relative.clone()).collect();
-    for key in &kept {
+    let kept_keys: Vec<String> = kept.iter().cloned().collect();
+    for key in kept_keys {
         // Its files stay as they were exported: list them, and read its gate.
-        compiled.insert(key.clone(), stored_native(&exported, key)?);
+        let before = match stored_native(&exported, &key) {
+            Ok(before) => before,
+            Err(error) if is_stored_artifact_error(&error) => {
+                retire_revision(
+                    &key,
+                    "its stored files could not be read",
+                    &mut manifests,
+                    &mut stored,
+                    &mut kept,
+                    &mut compiled,
+                    &mut pending,
+                    &mut lua_values,
+                    &mut notes,
+                );
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        compiled.insert(key.clone(), before);
         let directory = exported.join("revisions");
         let names = paths::list_dir(&directory).map_err(|error| Error::win(&error, &directory))?;
         for name in names.into_iter().filter(|name| name.starts_with(&format!("{key}."))) {
@@ -3105,6 +3280,7 @@ pub fn export_native(
             }
         }
     }
+    let revisions: Vec<String> = manifests.keys().cloned().collect();
     let guarded: Vec<Value> = revisions
         .iter()
         .filter(|key| {

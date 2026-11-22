@@ -30,10 +30,10 @@ class OriginalTemplateTests(unittest.TestCase):
             ("bg2-original", "extended", 546, 574),
             ("eet-original", "standard", 505, 527),
             ("eet-original", "extended", 926, 971),
-            ("bg1-boss-loot", "standard", 214, 216),
-            ("bg1-boss-loot", "extended", 609, 594),
-            ("eet-boss-loot", "standard", 507, 525),
-            ("eet-boss-loot", "extended", 1155, 1168),
+            ("bg1-boss-loot", "standard", 214, 214),
+            ("bg1-boss-loot", "extended", 609, 588),
+            ("eet-boss-loot", "standard", 507, 523),
+            ("eet-boss-loot", "extended", 1155, 1162),
         ):
             with self.subTest(identity=identity, pools=pools):
                 draft = build_template(identity, items=pools, targets=pools)
@@ -171,8 +171,7 @@ class OriginalTemplateTests(unittest.TestCase):
         self.assertEqual(without, {
             ("nemphr.cre", "ar0813"), ("yago.cre", "ar0135"), ("container1", "ar3802"),
             ("baerin.cre", "ar3500"), ("raemon.cre", "ar1901"), ("lindin.cre", "ar3500"),
-            ("spelunkers.flg", "ar5506"), ("tent.flg", "ar1901"), ("assassins1.flg", "ar5000"),
-            ("assassins2.flg", "ar4000")})
+            ("spelunkers.flg", "ar5506"), ("tent.flg", "ar1901")})
 
     def test_boss_loot_keeps_one_item_and_one_place_per_pairing(self):
         def rows(folder, kind, columns):

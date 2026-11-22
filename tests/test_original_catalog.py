@@ -617,7 +617,7 @@ class OriginalCatalogTests(unittest.TestCase):
                 self.assertEqual(mode2_route_source(row), f"original-source:bg1:mode2:item:{original}")
                 self.assertEqual((row["adapter"], row["source_resource"], row["binding_problem"]),
                                  ("scripted", dialogue, "scripted-source-requires-adapter"))
-        for preset, original, dialogue in ((46, 16, "dlg:aldeth"), (71, 20, "dlg:varci"), (291, 136, "dlg:nemphr")):
+        for preset, original, dialogue in ((46, 16, "dlg:aldeth"), (69, 20, "dlg:varci"), (287, 136, "dlg:nemphr")):
             row = places[f"bg1:boss-loot:mode2:target:{preset}"]
             with self.subTest(place=preset):
                 self.assertEqual(mode2_route_target(row), f"bg1:mode2:target:{original}")
@@ -684,6 +684,32 @@ class OriginalCatalogTests(unittest.TestCase):
         for changed in ({"area": "ar0128"}, {"tier": "27"}, {"id": "bg1:boss-loot:mode2:target:46"}):
             with self.subTest(changed=changed):
                 self.assertIsNone(container_target_spec({**safana, **changed}))
+
+    def test_scs_removed_bg1_assassin_gangs_are_marked_carrier_goes_missing(self):
+        from flir_config.original_catalog import CARRIER_GOES_MISSING
+
+        # SCS #7020 moves Lamalha's and Molkar's gangs out of AR5000/AR4000 (BG5000/BG4000).
+        for template, game, ar5000, ar4000 in (
+                ("bg1-original", "bgee", "are:ar5000", "are:ar4000"),
+                ("eet-original", "eet", "are:bg5000", "are:bg4000")):
+            world_missing = {"resources": [{"id": ar5000}, {"id": ar4000}], "sources": [], "targets": []}
+            resolved = resolve_template({"items": []}, world_missing, template,
+                                        game=game, items="extended", targets="extended")
+            rows = {row["target"]: row for row in resolved["targets"]
+                    if row["target"] in ("assassins1.flg", "assassins2.flg")}
+            self.assertEqual(set(rows), {"assassins1.flg", "assassins2.flg"}, template)
+            for row in rows.values():
+                self.assertEqual(row["target_ids"], [])
+                self.assertEqual(row["binding_problem"], CARRIER_GOES_MISSING, template)
+
+            actor = _target(f"{ar5000}/actor/0", ar5000, "actor", "LAMALH",
+                            f"cre:{'lamalh' if game == 'bgee' else 'lamalh'}")
+            world_present = {"resources": [{"id": ar5000}, {"id": ar4000}], "sources": [], "targets": [actor]}
+            present = resolve_template({"items": []}, world_present, template,
+                                       game=game, items="extended", targets="extended")
+            assassins1 = next(row for row in present["targets"] if row["target"] == "assassins1.flg")
+            self.assertEqual(assassins1["target_ids"], [actor["id"]])
+            self.assertEqual(assassins1["binding_problem"], "group-requires-runtime-selection", template)
 
 
 if __name__ == "__main__":

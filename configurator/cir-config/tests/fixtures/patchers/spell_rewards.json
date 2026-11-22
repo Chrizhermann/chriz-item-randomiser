@@ -40,7 +40,7 @@
      "$blob": "8d77f7fbc5fb04e001adee0a70d6303e959252ad2fc8dd0e6d200467d7859195"
     }
    },
-   "independent": false,
+   "independent": true,
    "result": {
     "$blob": "8a7fd12d1bffd294a38b52158b6877eb9e1da85c06a4a9bf2c00b74f77e0cc38"
    }
@@ -53,7 +53,7 @@
      "$blob": "8d77f7fbc5fb04e001adee0a70d6303e959252ad2fc8dd0e6d200467d7859195"
     }
    },
-   "independent": false,
+   "independent": true,
    "result": {
     "$blob": "8d77f7fbc5fb04e001adee0a70d6303e959252ad2fc8dd0e6d200467d7859195"
    }
@@ -66,7 +66,7 @@
      "$blob": "8a7fd12d1bffd294a38b52158b6877eb9e1da85c06a4a9bf2c00b74f77e0cc38"
     }
    },
-   "independent": false,
+   "independent": true,
    "result": {
     "$blob": "8a7fd12d1bffd294a38b52158b6877eb9e1da85c06a4a9bf2c00b74f77e0cc38"
    }
@@ -79,7 +79,7 @@
      "$blob": "8a7fd12d1bffd294a38b52158b6877eb9e1da85c06a4a9bf2c00b74f77e0cc38"
     }
    },
-   "independent": false,
+   "independent": true,
    "result": {
     "$blob": "8d77f7fbc5fb04e001adee0a70d6303e959252ad2fc8dd0e6d200467d7859195"
    }
@@ -95,7 +95,7 @@
    "independent": true,
    "error": {
     "kind": "Profile",
-    "message": "Deck of Many Things Key spell changed; rescan and review it"
+    "message": "Unsupported Deck of Many Things Key spell layout"
    }
   },
   {
@@ -109,7 +109,7 @@
    "independent": true,
    "error": {
     "kind": "Profile",
-    "message": "Deck of Many Things Key spell changed; rescan and review it"
+    "message": "Unsupported Deck of Many Things Key spell layout"
    }
   },
   {
@@ -123,7 +123,7 @@
    "independent": true,
    "error": {
     "kind": "Profile",
-    "message": "Deck of Many Things Key spell changed; rescan and review it"
+    "message": "Unsupported Deck of Many Things Key spell layout"
    }
   },
   {
@@ -137,7 +137,7 @@
    "independent": true,
    "error": {
     "kind": "Profile",
-    "message": "Deck of Many Things Key spell changed; rescan and review it"
+    "message": "Unsupported Deck of Many Things Key spell layout"
    }
   }
  ],
