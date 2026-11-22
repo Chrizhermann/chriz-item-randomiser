@@ -6,6 +6,7 @@ configuration pointer is looked up relative to the working directory, as in
 the game folder. No engine is launched.
 """
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -187,6 +188,27 @@ class UiAdapterTests(unittest.TestCase):
                 self.assertIn("nothing to randomise in this campaign", lua.eval('FLPRUI_Text("other_campaign")'))
                 lua.execute("Infinity_FetchString = nil")
                 self.assertEqual(lua.eval('FLPRUI_Text("not_running")'), english)
+
+    def test_messages_name_the_details_file_without_a_backslash(self):
+        # 2.7.3's Infinity_FetchString drops a backslash from game text: the
+        # BG:EE lab's popup read "randomiser-campaignslast-error.txt" (2026-11-23).
+        tra = (ROOT / "languages" / "english" / "in-game.tra").read_text(encoding="utf-8")
+        messages = re.findall(r"^@(17\d\d)=~([^~]*)~", tra, re.MULTILINE)
+        self.assertEqual([number for number, _ in messages][:9], [str(n) for n in range(1700, 1709)])
+        details = [text for _, text in messages if "last-error.txt" in text]
+        self.assertEqual(len(details), 3)
+        for text in details:
+            self.assertIn("randomiser-campaigns/last-error.txt", text)
+        for number, text in messages:
+            self.assertNotIn("\\", text, number)
+        for name, module in RUNTIMES:
+            with self.subTest(name):
+                lua = self.lua(module)
+                lua.execute("Infinity_FetchString = nil")
+                for key in ("unsupported", "setup_failed", "stopped"):
+                    text = lua.eval(f'FLPRUI_Text("{key}")')
+                    self.assertIn("randomiser-campaigns/last-error.txt", text)
+                    self.assertNotIn("\\", text)
 
     def test_a_message_shows_in_the_engines_info_popup(self):
         for name, module in RUNTIMES:

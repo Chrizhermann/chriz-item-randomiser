@@ -17,14 +17,14 @@ local FALLBACK = {
     not_running = "Chriz Item Randomiser is set up but not running. "
         .. "Start the game with InfinityLoader.exe to randomise this adventure.",
     unsupported = "Chriz Item Randomiser does not support this game version yet. "
-        .. "Details: randomiser-campaigns\\last-error.txt",
+        .. "Details: randomiser-campaigns/last-error.txt",
     other_campaign = "Chriz Item Randomiser's settings have nothing to randomise in this campaign.",
     setup_failed = "Chriz Item Randomiser could not randomise this adventure. "
-        .. "Details: randomiser-campaigns\\last-error.txt",
+        .. "Details: randomiser-campaigns/last-error.txt",
     start_plain = "Start without randomiser",
     ready = "The gods have scattered the treasures of the Realms anew.",
     stopped = "Chriz Item Randomiser stopped working in this adventure. Items it has not placed yet may be "
-        .. "missing. Details: randomiser-campaigns\\last-error.txt",
+        .. "missing. Details: randomiser-campaigns/last-error.txt",
     -- M_FLPR.lua puts in the item's and the party member's names.
     vanished = "{item} falls to the ground at {member}'s feet. Whoever carried it left no body behind.",
     container_gone = "{item} falls to the ground at {member}'s feet. Its hiding place is gone.",
