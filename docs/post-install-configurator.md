@@ -877,6 +877,19 @@ carries BLUN20 in records that differ"), or where the creature holds a second sw
 that Lesa's conversation could stand for. A Yarryl without the club simply has no
 copy to remove.
 
+An item the game has more than once where a row takes it moves as Item Randomiser's
+installer moved it. A creature gives every copy it carries, as one reward and whatever
+their count: Arkush's two Burning Hands scrolls, also where another mod gives him one
+more or one less (`lists/sources/base/*.2da` names the count a row was reviewed with;
+it is not checked). An area gives the row the first copy the installer met, going
+through the containers in order and each one's items in order, but never a copy
+another row takes; the other copies stay as the game has them. Boss Loot's Identify
+scroll in AR2613 (two in Container 3) and its Larloch's Minor Drain in AR1803
+(Containers 7 and 9) are such rows (since 1.0.5; before, they were left out). A row
+whose item a shop stocks more than once, or lies in an area record that no single
+container holds, or that finds every copy taken, is left out
+(`ambiguous-source-records`).
+
 Second copies of moved rewards: Item Randomiser's `lists/duplicates/bg1.2da` and
 `bg2.2da` (shipped in `lists/duplicates/`) name a shop, creature or area container
 that holds a second copy of a reward, such as Bernard's crossbow (`XBOW06`) or the

@@ -2,10 +2,15 @@
 
 from itertools import product
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from flir_config import original_catalog, templates  # noqa: E402
 from flir_config.original_catalog import resolve_template  # noqa: E402
 from sod_table_fixtures import sod_tables  # noqa: E402
 
@@ -710,6 +715,83 @@ class OriginalCatalogTests(unittest.TestCase):
             assassins1 = next(row for row in present["targets"] if row["target"] == "assassins1.flg")
             self.assertEqual(assassins1["target_ids"], [actor["id"]])
             self.assertEqual(assassins1["binding_problem"], "group-requires-runtime-selection", template)
+
+
+def _copy(resource, item, container, index):
+    """A copy of <item> in container <container> of the area, its item record <index>."""
+    return {"id": f"{resource}/container/{container}/item/{index}", "resource": resource,
+            "item": item, "owner": f"{resource}/container/{container}", "kind": "container",
+            "record": {"record_index": index, "container_index": container}}
+
+
+class SourceCopyTests(unittest.TestCase):
+    """An item the game has more than once where a row takes it. Item
+    Randomiser took every copy from a creature, and from an area the first copy
+    it met going through the containers in order and each one's items in order."""
+
+    SCROLLS = {"items": [{"resref": name} for name in ("scrl68", "scrl75", "scrl84")]}
+    IDENTIFY = "bg1:boss-loot:mode2:item:161"   # scrl75 in AR2613
+    DRAIN = "bg1:boss-loot:mode2:item:206"      # scrl84 in AR1803
+
+    def rows(self, sources, targets=(), template="bg1-boss-loot") -> dict:
+        world = {"resources": [{"id": name} for name in ("are:ar2613", "are:ar1803", "cre:arkush")],
+                 "sources": list(sources), "targets": list(targets)}
+        return {row["id"]: row for row in resolve_template(
+            self.SCROLLS, world, template, game="bgee", items="extended")["items"]}
+
+    def test_an_area_that_holds_the_item_twice_gives_the_row_its_first_copy(self):
+        # Container 7's copy comes before container 6's in the area's item list.
+        rows = self.rows([_copy("are:ar2613", "scrl75", 2, 9), _copy("are:ar2613", "scrl75", 2, 8),
+                          _copy("are:ar1803", "scrl84", 7, 3), _copy("are:ar1803", "scrl84", 6, 12)])
+        self.assertEqual(rows[self.IDENTIFY]["source_ids"], ["are:ar2613/container/2/item/8"])
+        self.assertEqual(rows[self.DRAIN]["source_ids"], ["are:ar1803/container/6/item/12"])
+        for identity in (self.IDENTIFY, self.DRAIN):
+            self.assertIsNone(rows[identity]["binding_problem"])
+
+    def test_a_copy_no_single_container_holds_leaves_the_row_ambiguous(self):
+        shared = _copy("are:ar2613", "scrl75", 2, 8)
+        shared["record"] = {"record_index": 8, "container_indexes": [1, 2]}
+        rows = self.rows([shared, _copy("are:ar2613", "scrl75", 2, 9)])
+        self.assertEqual(rows[self.IDENTIFY]["binding_problem"], "ambiguous-source-records")
+        self.assertEqual(rows[self.IDENTIFY]["source_ids"],
+                         ["are:ar2613/container/2/item/8", "are:ar2613/container/2/item/9"])
+
+    def test_rows_of_one_item_in_one_area_take_its_copies_in_turn(self):
+        # A row that names container 7 (index 6) takes that copy; the extended
+        # pools' row takes the next one, and a third row finds none left.
+        with tempfile.TemporaryDirectory(prefix="cir-copies-") as temp:
+            root = Path(temp)
+            shutil.copytree(ROOT / "lists", root / "lists")
+            tables = root / "lists" / "presets" / "boss-loot" / "items"
+            ids = {}
+            for family, row in (("base", "scrl84   blank       ar1803.are   sa   98    bsz   100    named\r\n"),
+                                ("mode2", "scrl84   blank       ar1803.are   sa   w4y   x     100    again\r\n")):
+                table = tables / family / "bg1.2da"
+                text = table.read_text("utf-8")
+                table.write_text(text + row, "utf-8")
+                ids[family] = f"bg1:boss-loot:{family}:item:{text.count(chr(10)) + 1}"
+            selectors = root / "lists" / "sources" / "base" / "bg1.2da"
+            selectors.write_text(selectors.read_text("utf-8") + "bsz Container7 single 1\r\n", "utf-8")
+            with patch.object(templates, "ROOT", root), patch.object(original_catalog, "ROOT", root):
+                rows = self.rows([_copy("are:ar1803", "scrl84", 6, 12), _copy("are:ar1803", "scrl84", 7, 15)],
+                                 [_target("are:ar1803/container/6", "are:ar1803", "container", "Container 7"),
+                                  _target("are:ar1803/container/7", "are:ar1803", "container", "Container 9")])
+        self.assertEqual(rows[ids["base"]]["source_ids"], ["are:ar1803/container/6/item/12"])
+        self.assertEqual(rows[self.DRAIN]["source_ids"], ["are:ar1803/container/7/item/15"])
+        self.assertIsNone(rows[self.DRAIN]["binding_problem"])
+        self.assertEqual(rows[ids["mode2"]]["binding_problem"], "ambiguous-source-records")
+
+    def test_a_creature_gives_every_copy_it_has_whatever_their_count(self):
+        # Arkush's two Burning Hands scrolls; another mod may give him one more or one less.
+        arkush = "bg1:boss-loot:base:item:143"
+        for count in (1, 2, 3):
+            with self.subTest(copies=count):
+                copies = [_source(f"cre:arkush/item/{index}", "cre:arkush", "scrl68", "cre:arkush")
+                          for index in range(count)]
+                rows = self.rows(copies)
+                self.assertEqual(rows[arkush]["source_ids"], [copy["id"] for copy in copies])
+                self.assertIsNone(rows[arkush]["binding_problem"])
+        self.assertEqual(self.rows([])[arkush]["binding_problem"], "original-source-has-no-matching-record")
 
 
 if __name__ == "__main__":

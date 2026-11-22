@@ -230,13 +230,32 @@ def _normal_name(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
 
 
-def _source_selectors(campaign: str) -> dict[str, tuple[str, str, int]]:
+def _source_selectors(campaign: str) -> dict[str, tuple[str, str]]:
     path = ROOT / "lists" / "sources" / "base" / f"{campaign}.2da"
     result = {}
+    # EXPECTED_MATCHES is the count the row was reviewed with. It is not
+    # checked: like Item Randomiser, an all_one_unit row takes every copy the
+    # game has (another mod may give the creature one more or one less).
     for _, fields in _table_rows(path, 4):
-        ident, object_or_slot, policy, expected = fields[:4]
-        result[ident.lower()] = (object_or_slot, policy, int(expected))
+        ident, object_or_slot, policy = fields[:3]
+        result[ident.lower()] = (object_or_slot, policy)
     return result
+
+
+def _area_copy_order(source: dict) -> tuple[int, int] | None:
+    """Where Item Randomiser's removal from an area meets this copy: it goes
+    through the containers in order and through each one's items in order,
+    and takes the first copy it finds. None for a copy that no single
+    container holds."""
+    record = source.get("record")
+    if not isinstance(record, dict):
+        return None
+    owners = [owner for owner in record.get("container_indexes") or [] if type(owner) is int]
+    if not owners and type(record.get("container_index")) is int:
+        owners = [record["container_index"]]
+    if source.get("kind") != "container" or len(owners) != 1 or type(record.get("record_index")) is not int:
+        return None
+    return owners[0], record["record_index"]
 
 
 def _endpoint_rows(campaign: str) -> dict[str, tuple[str, str, str]]:
@@ -311,8 +330,11 @@ def _unreadable_source(row: dict) -> None:
 def _resolve_source(row: dict, catalog_items: set[str], resources: set[str],
                     unreadable: set[str], sources: dict[tuple[str, str], list[dict]],
                     targets_by_id: dict[str, dict], game: str,
-                    selectors: dict[str, dict[str, tuple[str, str, int]]],
-                    names: EetNames | None) -> None:
+                    selectors: dict[str, dict[str, tuple[str, str]]],
+                    names: EetNames | None) -> list[str] | None:
+    """Resolve one reward row's source. Returns the copies, in the order Item
+    Randomiser's removal from an area meets them, when the area holds the
+    row's item more than once; resolve_template then picks one."""
     campaign = row["campaign"]
     item = convert_resource(row["resref"], "itm", campaign, game, names)
     row.update(item_resref=item, source_resource=None, source_ids=[],
@@ -371,10 +393,8 @@ def _resolve_source(row: dict, catalog_items: set[str], resources: set[str],
         return
 
     candidates = sources.get((resource, item), [])
-    object_name, policy, expected = (selectors[campaign].get(row["ident"],
-                                      ("*", "single", 1))
-                                    if row["family"] == "base"
-                                    else ("*", "single", 1))
+    object_name, policy = (selectors[campaign].get(row["ident"], ("*", "single"))
+                           if row["family"] == "base" else ("*", "single"))
     matches = candidates
     if object_name != "*" and extension == "are":
         normalized = _normal_name(object_name)
@@ -388,11 +408,6 @@ def _resolve_source(row: dict, catalog_items: set[str], resources: set[str],
                 matches = [source for source in candidates
                            if _normal_name(_source_owner_name(source, targets_by_id))
                            == alias]
-    if policy == "all_one_unit":
-        row["source_ids"] = sorted(source["id"] for source in matches)
-        if len(matches) != expected:
-            row["binding_problem"] = row["binding_problem"] or "source-match-count-mismatch"
-        return
     if not matches:
         if candidates:
             row["binding_problem"] = row["binding_problem"] or "source-selector-not-matched"
@@ -402,8 +417,12 @@ def _resolve_source(row: dict, catalog_items: set[str], resources: set[str],
             row["binding_problem"] = row["binding_problem"] or row["availability_reason"]
         return
     row["source_ids"] = sorted(source["id"] for source in matches)
-    if len(matches) != 1:
-        row["binding_problem"] = row["binding_problem"] or "ambiguous-source-records"
+    if policy == "all_one_unit" or len(matches) == 1:
+        return
+    order = {source["id"]: _area_copy_order(source) for source in matches}
+    if extension == "are" and None not in order.values():
+        return sorted(order, key=order.__getitem__)
+    row["binding_problem"] = row["binding_problem"] or "ambiguous-source-records"
 
 
 def _resolve_target(row: dict, resources: set[str], unreadable: set[str],
@@ -598,9 +617,24 @@ def resolve_template(catalog: dict, world: dict, template_id: str, *,
     endpoints = {campaign: _endpoint_rows(campaign)
                  for campaign in draft["campaigns"]}
     never = {campaign: _never_carriers(campaign, game, names) for campaign in draft["campaigns"]}
+    copies = []
     for row in draft["items"]:
-        _resolve_source(row, catalog_items, resources, unreadable, sources_by_identity,
-                        targets_by_id, game, selectors, names)
+        ordered = _resolve_source(row, catalog_items, resources, unreadable, sources_by_identity,
+                                  targets_by_id, game, selectors, names)
+        if ordered is not None:
+            copies.append((row, ordered))
+    # An area that holds a row's item more than once gives the row its first
+    # copy, as Item Randomiser's removal did, but never one another row takes.
+    deferred = {id(row) for row, _ in copies}
+    taken = {identity for row in draft["items"] if id(row) not in deferred
+             for identity in row["source_ids"]}
+    for row, ordered in copies:
+        free = [identity for identity in ordered if identity not in taken]
+        if free:
+            row["source_ids"] = [free[0]]
+            taken.add(free[0])
+        else:
+            row["binding_problem"] = row["binding_problem"] or "ambiguous-source-records"
     for row in draft["targets"]:
         _resolve_target(row, resources, unreadable, targets_by_resource, game, endpoints,
                         world["sources"], names, never)

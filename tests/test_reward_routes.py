@@ -457,18 +457,12 @@ class TreasuryRodTests(TreasuryGame):
         self.assertFalse((self.output / "resource-overrides" / "SAHKNG01.DLG").exists())
 
     def test_one_of_two_rods_in_the_area_is_left_out(self):
-        # The tables' row needs the area's only rod. A configuration that names
-        # one of two cannot tell which one the king's reward stands for.
+        # The tables' row takes the area's first rod, the treasury's, as Item
+        # Randomiser did. The route needs the area's only rod: with two, it
+        # cannot tell which one the king's reward stands for.
         self.build_treasury("bg2ee", king_dialogue(), rods=2)
-        self.assertEqual(self.rod_row(self.draft())["binding_problem"], "ambiguous-source-records")
-        draft = self.draft
-
-        def one_of_two() -> dict:
-            result = draft()
-            self.rod_row(result).update(source_ids=[self.ROD], binding_problem=None)
-            return result
-
-        self.draft = one_of_two
+        row = self.rod_row(self.draft())
+        self.assertEqual((row["source_ids"], row["binding_problem"]), ([self.ROD], None))
         fitted = self.fit()
         self.assertEqual([(row["id"], row["kind"], row["reason"]) for row in fitted["not_used"]], [
             ("bg2:mode2:item:7", "reward", "AR2300.ARE holds another RODS02 that the reward of SAHKNG01.DLG "

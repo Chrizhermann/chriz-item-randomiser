@@ -349,15 +349,39 @@ fn normal_name(value: &str) -> String {
     crate::py::lower(value).chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect()
 }
 
-type Selectors = HashMap<String, (String, String, i64)>;
+type Selectors = HashMap<String, (String, String)>;
 
 fn source_selectors(campaign: &str) -> Result<Selectors> {
     let mut result = HashMap::new();
+    // EXPECTED_MATCHES is the count the row was reviewed with. It is not
+    // checked: like Item Randomiser, an all_one_unit row takes every copy the
+    // game has (another mod may give the creature one more or one less).
     for (_, fields) in table_rows(&format!("lists/sources/base/{campaign}.2da"), 4)? {
-        let expected = int_field(&fields[3])?;
-        result.insert(crate::py::lower(&fields[0]), (fields[1].clone(), fields[2].clone(), expected));
+        result.insert(crate::py::lower(&fields[0]), (fields[1].clone(), fields[2].clone()));
     }
     Ok(result)
+}
+
+/// Where Item Randomiser's removal from an area meets this copy: it goes
+/// through the containers in order and through each one's items in order,
+/// and takes the first copy it finds. None for a copy that no single
+/// container holds.
+fn area_copy_order(source: &Value) -> Option<(i64, i64)> {
+    let record = source.get("record")?;
+    let listed: Vec<i64> = record
+        .get("container_indexes")
+        .and_then(Value::as_list)
+        .map(|owners| owners.iter().filter_map(Value::as_int).collect())
+        .unwrap_or_default();
+    let owners = if listed.is_empty() {
+        record.get("container_index").and_then(Value::as_int).into_iter().collect()
+    } else {
+        listed
+    };
+    if source.get("kind").and_then(Value::as_str) != Some("container") || owners.len() != 1 {
+        return None;
+    }
+    Some((owners[0], record.get("record_index").and_then(Value::as_int)?))
 }
 
 type Endpoints = HashMap<String, (String, String, String)>;
@@ -497,7 +521,14 @@ struct Scan<'a> {
     names: Option<&'a EetNames>,
 }
 
-fn resolve_source(row: &mut Dict, scan: &Scan<'_>, selectors: &HashMap<String, Selectors>) -> Result<()> {
+/// Resolve one reward row's source. Returns the copies, in the order Item
+/// Randomiser's removal from an area meets them, when the area holds the
+/// row's item more than once; resolve_template then picks one.
+fn resolve_source(
+    row: &mut Dict,
+    scan: &Scan<'_>,
+    selectors: &HashMap<String, Selectors>,
+) -> Result<Option<Vec<String>>> {
     let campaign = str_field(row, "campaign")?.to_string();
     let item = convert_resource(str_field(row, "resref")?, "itm", &campaign, scan.game, scan.names)?;
     row.insert("item_resref", item.as_str());
@@ -520,7 +551,7 @@ fn resolve_source(row: &mut Dict, scan: &Scan<'_>, selectors: &HashMap<String, S
     let raw = str_field(row, "source")?.to_string();
     if raw == "blank" {
         row.insert("adapter", "virtual");
-        return Ok(());
+        return Ok(None);
     }
     if raw == "unshey.fl" {
         row.insert("adapter", "unshey");
@@ -529,19 +560,19 @@ fn resolve_source(row: &mut Dict, scan: &Scan<'_>, selectors: &HashMap<String, S
         row.insert("source_resource", resource.as_str());
         if scan.unreadable.contains(resource.as_str()) {
             unreadable_source(row);
-            return Ok(());
+            return Ok(None);
         }
         note_problem(row, "unshey-requires-legacy-adapter");
-        return Ok(());
+        return Ok(None);
     }
     let Some((name, extension)) = raw.rsplit_once('.') else {
         note_problem(row, "unsupported-source-kind");
-        return Ok(());
+        return Ok(None);
     };
     let spell_grant = extension == "spl" && is_spin621_source(&Value::Dict(row.clone())) && item == "ring41";
     if !PHYSICAL_SOURCES.contains(&extension) && !SCRIPTED_SOURCES.contains(&extension) && !spell_grant {
         note_problem(row, "unsupported-source-kind");
-        return Ok(());
+        return Ok(None);
     }
     let converted = if spell_grant { name.to_string() } else { convert_resource(name, extension, &campaign, scan.game, scan.names)? };
     let resource = format!("{extension}:{converted}");
@@ -558,24 +589,24 @@ fn resolve_source(row: &mut Dict, scan: &Scan<'_>, selectors: &HashMap<String, S
             row.insert("available", false);
             row.insert("availability_reason", "source-resource-absent");
         }
-        return Ok(());
+        return Ok(None);
     }
     if !scan.resources.contains(resource.as_str()) {
         row.insert("available", false);
         row.insert("availability_reason", "source-resource-absent");
         note_problem(row, "source-resource-absent");
-        return Ok(());
+        return Ok(None);
     }
     if scan.unreadable.contains(resource.as_str()) {
         unreadable_source(row);
-        return Ok(());
+        return Ok(None);
     }
 
     let candidates: &[&Value] =
         scan.sources.get(&(resource.as_str(), item.as_str())).map(Vec::as_slice).unwrap_or(&[]);
     let ident = str_field(row, "ident")?.to_string();
-    let default = ("*".to_string(), "single".to_string(), 1);
-    let (object_name, policy, expected) = if row.get("family").and_then(Value::as_str) == Some("base") {
+    let default = ("*".to_string(), "single".to_string());
+    let (object_name, policy) = if row.get("family").and_then(Value::as_str) == Some("base") {
         let campaign_selectors = selectors.get(&campaign).ok_or_else(|| Error::key(&campaign))?;
         campaign_selectors.get(&ident).cloned().unwrap_or(default)
     } else {
@@ -599,13 +630,6 @@ fn resolve_source(row: &mut Dict, scan: &Scan<'_>, selectors: &HashMap<String, S
             }
         }
     }
-    if policy == "all_one_unit" {
-        row.insert("source_ids", Value::from(sorted_ids(matches.iter().copied())));
-        if matches.len() as i64 != expected {
-            note_problem(row, "source-match-count-mismatch");
-        }
-        return Ok(());
-    }
     if matches.is_empty() {
         if !candidates.is_empty() {
             note_problem(row, "source-selector-not-matched");
@@ -614,13 +638,22 @@ fn resolve_source(row: &mut Dict, scan: &Scan<'_>, selectors: &HashMap<String, S
             row.insert("availability_reason", "original-source-has-no-matching-record");
             note_problem(row, "original-source-has-no-matching-record");
         }
-        return Ok(());
+        return Ok(None);
     }
     row.insert("source_ids", Value::from(sorted_ids(matches.iter().copied())));
-    if matches.len() != 1 {
-        note_problem(row, "ambiguous-source-records");
+    if policy == "all_one_unit" || matches.len() == 1 {
+        return Ok(None);
     }
-    Ok(())
+    let order: Option<Vec<((i64, i64), String)>> = matches
+        .iter()
+        .map(|source| area_copy_order(source).map(|at| (at, text_of(source.get("id")).to_string())))
+        .collect();
+    if let (true, Some(mut order)) = (extension == "are", order) {
+        order.sort();
+        return Ok(Some(order.into_iter().map(|(_, identity)| identity).collect()));
+    }
+    note_problem(row, "ambiguous-source-records");
+    Ok(None)
 }
 
 fn selector_of(target: &Value) -> Option<&Value> {
@@ -1027,9 +1060,35 @@ pub fn resolve_template(
     for campaign in &campaigns {
         never.insert(campaign.clone(), never_carriers(campaign, game, names)?);
     }
-    for row in draft.at_mut("items")?.as_list_mut().into_iter().flatten() {
+    let mut copies: Vec<(usize, Vec<String>)> = Vec::new();
+    for (index, row) in draft.at_mut("items")?.as_list_mut().into_iter().flatten().enumerate() {
         let fields = row.as_dict_mut().ok_or_else(|| Error::type_error("template rows are dicts"))?;
-        resolve_source(fields, &scan, &selectors)?;
+        if let Some(ordered) = resolve_source(fields, &scan, &selectors)? {
+            copies.push((index, ordered));
+        }
+    }
+    // An area that holds a row's item more than once gives the row its first
+    // copy, as Item Randomiser's removal did, but never one another row takes.
+    let items = draft.at_mut("items")?.as_list_mut().ok_or_else(|| Error::type_error("template items are a list"))?;
+    let deferred: HashSet<usize> = copies.iter().map(|(index, _)| *index).collect();
+    let mut taken: HashSet<String> = HashSet::new();
+    for (index, row) in items.iter().enumerate() {
+        if deferred.contains(&index) {
+            continue;
+        }
+        for identity in row.get("source_ids").and_then(Value::as_list).into_iter().flatten() {
+            taken.insert(text_of(Some(identity)).to_string());
+        }
+    }
+    for (index, ordered) in copies {
+        let fields = items[index].as_dict_mut().ok_or_else(|| Error::type_error("template rows are dicts"))?;
+        match ordered.into_iter().find(|identity| !taken.contains(identity)) {
+            Some(first) => {
+                taken.insert(first.clone());
+                fields.insert("source_ids", Value::from(vec![first]));
+            }
+            None => note_problem(fields, "ambiguous-source-records"),
+        }
     }
     for row in draft.at_mut("targets")?.as_list_mut().into_iter().flatten() {
         let fields = row.as_dict_mut().ok_or_else(|| Error::type_error("template rows are dicts"))?;
