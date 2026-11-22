@@ -584,22 +584,25 @@ place's reward one day. The table is a review of the games without other mods. A
 mod's change can make a listed creature stay (its places are marked anyway) or make
 another creature leave, which the table does not see.
 
-The runtime finds a place's creature by its script name in the area. Since 1.0.5 a
-creature without a name of its own (the engine's blank, `None`), or with one that
-another actor of the area has too, is found by its CRE instead: the area's creature of
-that CRE, or of the same CRE with `*` as its first letter, the name the engine gives a
-creature it keeps in a save. While two of them live, the reward waits
-(`OWNER_AMBIGUOUS`; only another living one counts, not a corpse), and with none left in
-the area the reward is missing. Such a creature has no death variable of its own, so one
-that leaves the game before the delivery leaves its reward `lost`. Diaytha (two copies of
-`senpri01` in AR6105; her talk sends one away), Yago, the gnoll `GNOLL_C` of AR5100 and
-the ogre mage of AR1802 are found this way. A place on a creature that cannot be told
-apart by its name nor by its CRE (another actor of the area uses a CRE that differs only
-in the first letter) is left out ("Native target's creature cannot be told apart from
-another in its area"). A group still leaves out a member that cannot be told apart by its
-name, and a group place left with no member is left out ("Native target needs a unique
-actor script name in its area", as for an actor place); the slaver wizard of the slavers'
-group in AR0405 is one. Before 1.0.5 a place on such a creature alone was left out too:
+The runtime finds a place's creature by its script name in the area, also where copies
+of one CRE share that name: while two of them live, the reward waits (`OWNER_AMBIGUOUS`;
+only another living one counts, not a corpse). Diaytha is one (two copies of `senpri01`
+named `Senpri01` in AR6105; her talk sends one away, and the other one gets the reward).
+Since 1.0.5 a creature without a name of its own (the engine's blank, `None`), or with
+one that an actor of another CRE in the area has too, is found by its CRE instead: the
+area's creature of that CRE, or of the same CRE with `*` as its first letter, the name
+the engine gives a creature it keeps in a save, waiting the same way while two of them
+live. Yago, the gnoll `GNOLL_C` of AR5100 and the ogre mage of AR1802 are found this
+way. Such a creature has no death variable of its own: one that leaves the game, or dies
+without a body, before the delivery leaves its reward waiting (`OWNER_MISSING`), so it
+never arrives; one that dies with a body gets it on the ground there, like any creature.
+A creature found by its name that leaves alive (`EscapeArea`) waits the same way. A
+place on a creature that cannot be told apart by its name nor by its CRE (another actor
+of the area uses a CRE that differs only in the first letter) is left out ("Native
+target's creature cannot be told apart from another in its area"). A group still leaves
+out a member that cannot be told apart by its name, and a group place left with no member
+is left out ("Native target needs a unique actor script name in its area", as for an
+actor place); the slaver wizard of the slavers' group in AR0405 is one. Before 1.0.5 a place on such a creature alone was left out too:
 on EET 2.7.3.0 13 places of `eet-original` and 17 of `eet-boss-loot`, among them
 Lendarn's at Firewine Bridge. On a reference scan of EET 2.7.3.0 without other mods (made
 before 1.0.5, not repeated since), with the
