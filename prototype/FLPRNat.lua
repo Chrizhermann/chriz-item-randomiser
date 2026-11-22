@@ -64,6 +64,11 @@ local function text(field)
     local value = field:get()
     return type(value) == "string" and value:lower() or nil
 end
+-- Whether a sprite's CRE resref (text(sprite.m_resref)) is <wanted>'s: the
+-- engine replaces the first letter with '*' in a creature it kept in a save.
+local function same_creature(value, wanted)
+    return value ~= nil and (value == wanted or value == "*" .. wanted:sub(2))
+end
 local function hash(value)
     return type(value) == "string" and #value == 64 and not value:find("[^0-9a-f]")
 end
@@ -207,6 +212,13 @@ function Native.new(api, fixture, seed, reward_payload)
             elseif store_target then
                 assert(resref(endpoint.store) and endpoint.area == nil and endpoint.script_name == nil and
                     endpoint.x == nil and endpoint.y == nil, "NATIVE_STORE_TARGET_INVALID")
+            elseif kind == "targets" and endpoint.kind == "creature" and endpoint.script_name == nil then
+                -- A creature without a script name of its own in its area (the
+                -- engine's None, or one that other creatures there share) is
+                -- found by its CRE.
+                assert(resref(endpoint.area) and type(endpoint.creature_resource) == "string" and
+                    resref(endpoint.creature_resource:match("^cre:(.+)$")) and endpoint.inventory_reward == nil,
+                    "NATIVE_ENDPOINT_INVALID")
             else
                 assert(resref(endpoint.area) and type(endpoint.script_name) == "string" and
                     #endpoint.script_name > 0, "NATIVE_ENDPOINT_INVALID")
@@ -279,6 +291,8 @@ function Native.new(api, fixture, seed, reward_payload)
                     resref(endpoint.store), endpoint.record_index, endpoint.quantity
             elseif store_target then
                 copy.store = resref(endpoint.store)
+            elseif endpoint.script_name == nil then
+                copy.area, copy.creature = resref(endpoint.area), resref(endpoint.creature_resource:sub(5))
             else
                 copy.area, copy.script_name = resref(endpoint.area), endpoint.script_name:lower()
             end
@@ -592,8 +606,16 @@ function Adapter:_resolve(endpoint, kind, visible_area, observing, peek)
             local object = api.EEex_GameObject_Get(id)
             if not object then return end
             object = api.EEex_GameObject_CastUserType(object)
-            if not object or text(object.m_scriptName) ~= endpoint.script_name then return end
-            local is_sprite = api.EEex_GameObject_IsSprite(object, true)
+            if not object then return end
+            local is_sprite
+            if endpoint.creature then
+                -- Only a sprite has a CRE.
+                is_sprite = api.EEex_GameObject_IsSprite(object, true)
+                if is_sprite ~= true or not same_creature(text(object.m_resref), endpoint.creature) then return end
+            else
+                if text(object.m_scriptName) ~= endpoint.script_name then return end
+                is_sprite = api.EEex_GameObject_IsSprite(object, true)
+            end
             if endpoint.sprite and is_sprite == true then
                 local list = self:_living(object) and living or dead
                 list[#list + 1] = { object = object, id = id, pointer = pointer(api, object) }
@@ -974,7 +996,9 @@ local function holder_key(endpoint)
     if endpoint.kind == "store" then return nil end
     if endpoint.area == "*" or endpoint.quest_event then return "party" end
     assert(endpoint.kind ~= "group" and endpoint.kind ~= "first-of" and type(endpoint.area) == "string" and
-        type(endpoint.script_name) == "string", "NATIVE_HOLDER_UNKNOWN")
+        (type(endpoint.script_name) == "string" or (endpoint.sprite and type(endpoint.creature) == "string")),
+        "NATIVE_HOLDER_UNKNOWN")
+    if endpoint.sprite and endpoint.creature then return "creature-cre:" .. endpoint.area .. ":" .. endpoint.creature end
     if endpoint.sprite then return "creature:" .. endpoint.area .. ":" .. endpoint.script_name end
     return string.format("container:%s:%s:%d:%d:%d", endpoint.area, endpoint.script_name, endpoint.x, endpoint.y,
         endpoint.container_type or 4)
@@ -1540,7 +1564,8 @@ end
 -- its death. Bodhi's vampires turn into mist as they die (Die(), then op151
 -- replaces the body); a chunked death leaves no body either.
 function Adapter:_vanished(endpoint)
-    -- A quest target's recipient has no script name of its own.
+    -- A quest target's recipient has no script name of its own, nor has a
+    -- creature found by its CRE: no death variable tells.
     if endpoint.kind ~= "creature" or not endpoint.script_name then return false end
     local deaths = self.api.EEex_GameState_GetGlobalInt((DEATH_VARIABLE .. endpoint.script_name):sub(1, VARIABLE_LENGTH))
     return integer(deaths, 1, 2147483647)

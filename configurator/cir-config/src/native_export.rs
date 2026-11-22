@@ -228,6 +228,8 @@ struct Compiler<'a> {
     actor_names: HashMap<String, usize>,
     /// The actors of each area by script name and creature file.
     actor_templates: HashMap<String, usize>,
+    /// The CRE each actor of an area names (embedded ones with their '*').
+    actor_cres: HashMap<String, BTreeSet<String>>,
     container_items: HashMap<String, usize>,
     /// The sources of each item by (resource, kind, item).
     physical_items: HashMap<String, usize>,
@@ -1382,10 +1384,6 @@ impl<'a> Compiler<'a> {
                         format!("Original recipient has inventory diagnostics: {resource}")
                     })?;
                     let name = script_name(Some(creature.at("selector")?.at("script_name")?), identity)?;
-                    // The runtime finds a recipient by its script name in the area.
-                    // Without a name of its own (the engine's blank, None), or with
-                    // one that another actor there has too, it cannot be told apart
-                    // and would never get its reward (OWNER_AMBIGUOUS).
                     let lowered = lower(&name);
                     let place = key_part(target.get("resource"));
                     let own = Self::count(
@@ -1393,15 +1391,48 @@ impl<'a> Compiler<'a> {
                         &tuple_key(&[place.clone(), name_part(&lowered), name_part(resource)]),
                     );
                     let all = Self::count(&self.actor_names, &tuple_key(&[place, name_part(&lowered)]));
-                    if lowered == "none" || own > 1 || all > own {
+                    let member = if target_kind == "creature-target" {
+                        // The runtime finds a place's creature by its script name
+                        // in the area, also when copies of it share the name (it
+                        // waits until one of them lives, Adapter:_resolve). One
+                        // without a name of its own (the engine's blank, None, or
+                        // one that other creatures there have too) it finds by its
+                        // CRE, unless another CRE an actor there names differs only
+                        // in its first letter: the engine replaces that with '*' in
+                        // a save.
+                        let cre = tail(resource, 4);
+                        let area_cres = self.actor_cres.get(target.get("resource").and_then(Value::as_str).unwrap_or(""));
+                        if lowered != "none" && all == own {
+                            crate::dict! {"resref" => cre, "script_name" => name}
+                        } else if area_cres
+                            .into_iter()
+                            .flatten()
+                            .all(|other| other == cre || other.chars().skip(1).collect::<String>() != cre.chars().skip(1).collect::<String>())
+                        {
+                            crate::dict! {"resref" => cre}
+                        } else {
+                            alike = true;
+                            continue;
+                        }
+                    } else if lowered == "none" || own > 1 || all > own {
+                        // A group draws one member per reward by its script name:
+                        // without a name of its own (the engine's blank, None), or
+                        // with one that another actor there has too, it cannot be
+                        // told apart and would never get its reward (OWNER_AMBIGUOUS).
                         alike = true;
                         continue;
-                    }
+                    } else {
+                        crate::dict! {"resref" => tail(resource, 4), "script_name" => name}
+                    };
                     self.use_resource(resource)?;
-                    members.push(Value::Dict(crate::dict! {"resref" => tail(resource, 4), "script_name" => name}));
+                    members.push(Value::Dict(member));
                 }
                 require(!members.is_empty() || !alike, || {
-                    format!("Native target needs a unique actor script name in its area: {identity}")
+                    if target_kind == "group" {
+                        format!("Native target needs a unique actor script name in its area: {identity}")
+                    } else {
+                        format!("Native target's creature cannot be told apart from another in its area: {identity}")
+                    }
                 })?;
                 require(!members.is_empty(), || format!("Original recipient has no installed member: {identity}"))?;
                 let mut endpoint = crate::dict! {
@@ -1410,8 +1441,10 @@ impl<'a> Compiler<'a> {
                 };
                 if target_kind == "group" {
                     endpoint.insert("members", Value::List(members));
+                } else if let Some(name) = members[0].get("script_name") {
+                    endpoint.insert("script_name", name.clone());
                 } else {
-                    endpoint.insert("script_name", members[0].at("script_name")?.clone());
+                    endpoint.insert("creature_resource", Value::from(format!("cre:{}", members[0].at("resref")?.as_str().unwrap_or(""))));
                 }
                 self.targets.insert(identity, endpoint);
                 return Ok(());
@@ -1779,6 +1812,7 @@ pub fn compile(
         container_names: HashMap::new(),
         actor_names: HashMap::new(),
         actor_templates: HashMap::new(),
+        actor_cres: HashMap::new(),
         container_items: HashMap::new(),
         physical_items: HashMap::new(),
         template_records: HashMap::new(),
@@ -1833,6 +1867,12 @@ pub fn compile(
                 key_part(target.at("selector")?.get("template_resource")),
             ]);
             *compiler.actor_templates.entry(key).or_insert(0) += 1;
+            let cre = target.at("selector")?.get("cre_resref").and_then(Value::as_str).unwrap_or("");
+            compiler
+                .actor_cres
+                .entry(target.at("resource")?.as_str().unwrap_or("").to_string())
+                .or_default()
+                .insert(cre.to_string());
         }
     }
     for source in rows(world, "sources") {

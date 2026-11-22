@@ -344,6 +344,72 @@ function cases.a_living_namesake_makes_the_target_ambiguous_a_corpse_does_not(N)
         end
     end
 end
+-- A creature without a script name of its own there (the engine's None,
+-- which others in its area have too) is found by its CRE: as the area has it
+-- and as the engine keeps it in a save (its first letter replaced with '*').
+local function cre_world(N, resref)
+    local f = setup(N)
+    local function str(value) return {get=function() return value end} end
+    f.creature.m_scriptName, f.creature.m_resref = str("None"), str(resref)
+    -- Another creature of that script name, a CRE of another name.
+    f.other = f.sprite(202, "None", {}); f.other.m_resref = str("PROST2")
+    f.objects[4] = f.other; f.ids[f.other] = 4; f.area.m_lVertSortBack = {4}
+    f.fixture.targets[f.target_id] = {kind="creature", area="BG2600", creature_resource="cre:yago",
+        identity=string.rep("c", 64)}
+    f.adapter = N.new(f.api, f.fixture)
+    return f
+end
+function cases.a_creature_without_a_script_name_of_its_own_is_found_by_its_cre(N)
+    for _, resref in ipairs({"YAGO", "*AGO"}) do
+        local f = cre_world(N, resref); local a = f.adapter
+        local command = f.start(1)
+        assert(#f.calls == 1 and f.calls[1] == 'GiveItemCreate("flpri1",Myself,0,0,0)')
+        assert(a:diagnostics().pending.queued.target == 3)
+        f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+        f.boundary(); local receipt = assert(a:observe(command))
+        assert(receipt.holder == "creature" and receipt.slot == 18 and receipt.held == 1)
+        assert(f.creature.slots[18].cResRef:get() == "FLPRI1" and f.other.slots[18] == nil)
+        unrelated_intact(f)
+    end
+end
+function cases.a_creature_found_by_its_cre_waits_while_two_copies_live(N)
+    for _, alive in ipairs({false, true}) do
+        local f = cre_world(N, "YAGO")
+        -- A second copy of the CRE, kept in the save.
+        local twin = f.sprite(203, "None", {}); twin.m_resref = {get=function() return "*AGO" end}
+        twin.alive = alive; f.objects[5] = twin; f.ids[twin] = 5; f.area.m_lVertSortBack = {4, 5}
+        if alive then
+            local x, e = f.adapter:inspect_target(f.target_id); fail(x, e, "OWNER_AMBIGUOUS")
+        else
+            assert(f.adapter:inspect_target(f.target_id).accepts == 1)
+        end
+    end
+end
+function cases.a_creature_found_by_its_cre_is_missing_while_none_of_it_is_there(N)
+    local f = cre_world(N, "YAGX")
+    local x, e = f.adapter:inspect_target(f.target_id); fail(x, e, "OWNER_MISSING")
+    -- No death variable tells that it died without a body.
+    f.globals["SPRITE_IS_DEADNONE"] = 1
+    assert(not f.adapter:_vanished(f.adapter.targets[f.target_id]))
+    assert(#f.calls == 0)
+end
+function cases.a_creature_target_has_a_script_name_or_a_cre(N)
+    local f = setup(N)
+    local target = f.fixture.targets[f.target_id]
+    target.script_name = nil
+    local ok, e = pcall(function() N.new(f.api, f.fixture) end)
+    assert(not ok and tostring(e):find("NATIVE_ENDPOINT_INVALID", 1, true))
+    for _, value in ipairs({"yago", "cre:", "cre:toolongname", "itm:yago"}) do
+        target.creature_resource = value
+        ok, e = pcall(function() N.new(f.api, f.fixture) end)
+        assert(not ok and tostring(e):find("NATIVE_ENDPOINT_INVALID", 1, true), value)
+    end
+    target.creature_resource, target.inventory_reward = "cre:yago", true
+    ok, e = pcall(function() N.new(f.api, f.fixture) end)
+    assert(not ok and tostring(e):find("NATIVE_ENDPOINT_INVALID", 1, true))
+    target.inventory_reward = nil
+    assert(N.new(f.api, f.fixture).targets[f.target_id].creature == "yago")
+end
 function cases.full_backpack_is_refused_before_any_journal(N)
     local f = setup(N)
     for slot = 18, 33 do

@@ -1,9 +1,12 @@
 """Places on creatures the runtime cannot tell apart are left out; synthetic games only.
 
-The runtime finds a place's creature by its script name in the area. A creature
-without a name of its own (the engine's blank, None), or with one that another
-actor of the area has too, would never get its reward (OWNER_AMBIGUOUS): a group
-place leaves it out of its members, and a place on it alone is left out and named.
+The runtime finds a place's creature by its script name in the area, also when
+copies of it share the name. A place on a creature without a name of its own
+(the engine's blank, None, or one that another creature of the area has too)
+names its CRE instead, unless another CRE an actor of the area names differs
+only in its first letter (the engine replaces that with '*' in a save): then it
+is left out and named. A group draws its members by script name: it leaves such
+a creature out of its members.
 """
 
 import json
@@ -27,6 +30,7 @@ from test_postinstall_world_formats import make_are, make_cre  # noqa: E402
 from test_unreadable_resources import droppable, reward  # noqa: E402
 
 ALIKE = "Native target needs a unique actor script name in its area: original-target:"
+TOLD_APART = "Native target's creature cannot be told apart from another in its area: original-target:"
 
 
 def named(script_name: bytes) -> bytes:
@@ -44,15 +48,18 @@ class AlikeRecipientTests(unittest.TestCase):
         make_game(self.game, [("SYNTH001", droppable())])
         override = self.game / "override"
         (override / "oh1000.are").write_bytes(make_are())
-        # A guard with a name of his own, a mage with the engine's blank, two
-        # creatures of one name, a creature placed twice and one no area places.
+        # A guard with a name of his own, a mage and a monk with the engine's
+        # blank, two creatures of one name, a creature placed twice, one no area
+        # places, and a sage whose CRE differs from the mage's only in its first
+        # letter.
         for name, script_name in (("guard", b"GuardDV"), ("mage", b"None"), ("twina", b"TwinDV"),
-                                  ("twinb", b"TwinDV"), ("pair", b"PairDV"), ("lone", b"LoneDV")):
+                                  ("twinb", b"TwinDV"), ("pair", b"PairDV"), ("lone", b"LoneDV"),
+                                  ("monk", b"None"), ("sage", b"None")):
             (override / f"{name}.cre").write_bytes(named(script_name))
         (override / "area.are").write_bytes(make_are(
             [reward("SYNTH001")], [("Source", 0, 1)],
             [("Guard", "GUARD"), ("Mage", "MAGE"), ("Twin", "TWINA"), ("Twin", "TWINB"),
-             ("Pair", "PAIR"), ("Pair", "PAIR")]))
+             ("Pair", "PAIR"), ("Pair", "PAIR"), ("Monk", "MONK"), ("Sage", "SAGE")]))
         self.catalog = scan_game(self.game)
         self.world = scan_world(self.catalog)
 
@@ -87,9 +94,9 @@ class AlikeRecipientTests(unittest.TestCase):
                             .read_text(encoding="utf-8"))
         return fitted, native
 
-    def left_out(self, *identities):
+    def left_out(self, *identities, reason=ALIKE):
         return [{"id": identity, "row": "lists/locations/base/bg1.2da:1", "kind": "place",
-                 "reason": ALIKE + identity} for identity in identities]
+                 "reason": reason + identity} for identity in identities]
 
     def test_a_group_gives_rewards_only_to_members_it_can_tell_apart(self):
         fitted, native = self.apply(self.group("group-1", ["guard", "mage", "twina", "pair", "lone"]))
@@ -99,13 +106,21 @@ class AlikeRecipientTests(unittest.TestCase):
                           {"resref": "lone", "script_name": "LoneDV"}])
         self.assertNotIn("MAGE.CRE", native["resource_hashes"])
 
-    def test_a_place_on_a_creature_it_cannot_tell_apart_is_left_out_and_named(self):
+    def test_a_place_on_a_creature_without_a_name_of_its_own_names_its_cre(self):
         fitted, native = self.apply(self.creature("guard-1", "guard"), self.creature("mage-1", "mage"),
                                     self.creature("twin-1", "twina"), self.creature("pair-1", "pair"),
-                                    self.creature("lone-1", "lone"))
-        self.assertEqual(fitted["not_used"], self.left_out("mage-1", "twin-1", "pair-1"))
-        self.assertEqual({identity: target["script_name"] for identity, target in native["targets"].items()},
-                         {"original-target:guard-1": "GuardDV", "original-target:lone-1": "LoneDV"})
+                                    self.creature("lone-1", "lone"), self.creature("monk-1", "monk"))
+        self.assertEqual(fitted["not_used"], self.left_out("mage-1", reason=TOLD_APART))
+        self.assertEqual({identity: target.get("script_name") or target["creature_resource"]
+                          for identity, target in native["targets"].items()},
+                         {"original-target:guard-1": "GuardDV", "original-target:twin-1": "cre:twina",
+                          "original-target:pair-1": "PairDV", "original-target:lone-1": "LoneDV",
+                          "original-target:monk-1": "cre:monk"})
+        for identity in ("original-target:twin-1", "original-target:monk-1"):
+            self.assertNotIn("script_name", native["targets"][identity])
+            self.assertEqual(native["targets"][identity]["kind"], "creature")
+        self.assertIn("MONK.CRE", native["resource_hashes"])
+        self.assertNotIn("MAGE.CRE", native["resource_hashes"])
 
     def test_a_group_without_a_member_it_can_tell_apart_is_left_out_and_named(self):
         fitted, native = self.apply(self.group("group-1", ["guard"]), self.group("group-2", ["mage", "twinb"]))

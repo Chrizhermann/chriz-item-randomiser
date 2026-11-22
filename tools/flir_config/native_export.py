@@ -291,6 +291,11 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
                           for t in index["targets"].values() if t["kind"] == "actor")
     actor_templates = Counter((t["resource"], (actor_name(t) or "").lower(), t["selector"].get("template_resource"))
                               for t in index["targets"].values() if t["kind"] == "actor")
+    # The CRE each actor of an area names (embedded ones with their '*').
+    actor_cres = defaultdict(set)
+    for t in index["targets"].values():
+        if t["kind"] == "actor":
+            actor_cres[t["resource"]].add(t["selector"].get("cre_resref") or "")
     container_items = Counter((s["owner"], s["item"]) for s in index["sources"].values()
                               if s["kind"] == "container")
     physical_items = Counter((s["resource"], s["kind"], s["item"]) for s in index["sources"].values())
@@ -814,26 +819,49 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
                     _require(not {DANGLING_INVENTORY, INVALID_INVENTORY, UNRESOLVED_STORAGE}.intersection(creature["concerns"]),
                              f"Original recipient has inventory diagnostics: {resource}")
                     name = _name(creature["selector"]["script_name"], identity)
-                    # The runtime finds a recipient by its script name in the area.
-                    # Without a name of its own (the engine's blank, None), or with
-                    # one that another actor there has too, it cannot be told apart
-                    # and would never get its reward (OWNER_AMBIGUOUS).
                     key = (target["resource"], name.lower())
                     own = actor_templates[key + (resource,)]
-                    if name.lower() == "none" or own > 1 or actor_names[key] > own:
+                    if target["kind"] == "creature-target":
+                        # The runtime finds a place's creature by its script name
+                        # in the area, also when copies of it share the name (it
+                        # waits until one of them lives, Adapter:_resolve). One
+                        # without a name of its own (the engine's blank, None, or
+                        # one that other creatures there have too) it finds by its
+                        # CRE, unless another CRE an actor there names differs only
+                        # in its first letter: the engine replaces that with '*' in
+                        # a save.
+                        cre = resource[4:]
+                        if name.lower() != "none" and actor_names[key] == own:
+                            member = {"resref": cre, "script_name": name}
+                        elif all(other == cre or other[1:] != cre[1:] for other in actor_cres[target["resource"]]):
+                            member = {"resref": cre}
+                        else:
+                            alike = True
+                            continue
+                    elif name.lower() == "none" or own > 1 or actor_names[key] > own:
+                        # A group draws one member per reward by its script name:
+                        # without a name of its own (the engine's blank, None), or
+                        # with one that another actor there has too, it cannot be
+                        # told apart and would never get its reward (OWNER_AMBIGUOUS).
                         alike = True
                         continue
+                    else:
+                        member = {"resref": resource[4:], "script_name": name}
                     use(resource)
-                    members.append({"resref": resource[4:], "script_name": name})
+                    members.append(member)
                 _require(bool(members) or not alike,
-                         f"Native target needs a unique actor script name in its area: {identity}")
+                         f"Native target needs a unique actor script name in its area: {identity}"
+                         if target["kind"] == "group" else
+                         f"Native target's creature cannot be told apart from another in its area: {identity}")
                 _require(bool(members), f"Original recipient has no installed member: {identity}")
                 endpoint = {"kind": "group" if target["kind"] == "group" else "creature",
                             "area": _area(target["resource"]), "identity": _digest({"target": selected})}
                 if target["kind"] == "group":
                     endpoint["members"] = members
-                else:
+                elif "script_name" in members[0]:
                     endpoint["script_name"] = members[0]["script_name"]
+                else:
+                    endpoint["creature_resource"] = "cre:" + members[0]["resref"]
                 native["targets"][identity] = endpoint
                 return
             if target["kind"] == "scripted-target":
