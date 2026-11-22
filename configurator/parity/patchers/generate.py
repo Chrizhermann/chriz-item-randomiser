@@ -296,6 +296,20 @@ def quest_options_scenario(name: str, line_endings: str) -> Scenario:
             s.case(f"original_dialogue {label}", "quest_options.original_dialogue",
                    {"name": "hlskull.dlg", "data": data},
                    lambda data=data: quest_options.original_dialogue("hlskull.dlg", data))
+    for label, data in (("original", original), ("patched", patched), ("bg2ee", bg2ee),
+                        ("rewritten", quest_tests.OriginalQuestOptionTests.mod_rewrite(patched)),
+                        ("rewritten original", quest_tests.OriginalQuestOptionTests.mod_rewrite(original))):
+        s.case(f"kangaxx_own_patch {label}", "quest_options.kangaxx_own_patch",
+               {"resource": "dlg:hlskull", "data": data},
+               lambda data=data: quest_options.kangaxx_own_patch("dlg:hlskull", data))
+    s.case("kangaxx_own_patch unsupported", "quest_options.kangaxx_own_patch",
+           {"resource": "dlg:other", "data": original},
+           lambda: quest_options.kangaxx_own_patch("dlg:other", original))
+    for key in ("crypt526.bcs", "crypt202.bcs"):
+        for label, data in (("original", resources[key]), ("patched", crypts[key])):
+            s.case(f"kangaxx_own_patch {label} {key}", "quest_options.kangaxx_own_patch",
+                   {"resource": "bcs:" + key[:-4], "data": data},
+                   lambda key=key, data=data: quest_options.kangaxx_own_patch("bcs:" + key[:-4], data))
     for key in ("crypt526.bcs", "crypt202.bcs"):
         data, result = resources[key], crypts[key]
         # Another mod compiled the patched script again, with its own object

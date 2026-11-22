@@ -488,6 +488,9 @@ fn call(name: &str, args: &Args) -> Result<Value> {
         "quest_options.patch_kangaxx_journal" => {
             bytes_value(&quest_options::patch_kangaxx_journal(&args.bytes("lua"), &args.bytes("patched_dialogue"))?)
         }
+        "quest_options.kangaxx_own_patch" => {
+            Value::Bool(quest_options::kangaxx_own_patch(&args.str("resource"), &args.bytes("data"))?)
+        }
         "quest_options.original_crypt" => bytes_value(&quest_options::original_crypt(&args.str("name"), &args.bytes("data"))?),
         "quest_options.patch_crypt" => bytes_value(&quest_options::patch_crypt(
             &args.str("name"),

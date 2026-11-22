@@ -2603,14 +2603,10 @@ pub fn export_native(
             let expected = py_str(index.resource(world, resource).ok_or_else(|| Error::key(resource))?.at("sha256")?);
             let mut own_patch = false;
             if actual != expected {
-                let recovered = match resource.as_str() {
-                    "dlg:hlskull" => Some(quest_options::original_dialogue("hlskull.dlg", &data)?),
-                    "bcs:crypt526" => Some(quest_options::original_crypt("crypt526.bcs", &data)?),
-                    "bcs:crypt202" => Some(quest_options::original_crypt("crypt202.bcs", &data)?),
-                    _ => None,
-                };
-                if let Some(recovered) = recovered {
-                    own_patch = sha256_hex(&recovered) == expected;
+                // The Kangaxx option patches its files again as they are; the
+                // scan read them as the game had them before Apply wrote them.
+                if quest_options::KANGAXX_RESOURCES.contains(&resource.as_str()) {
+                    own_patch = quest_options::kangaxx_own_patch(resource, &data)?;
                 }
                 if *resource == spell_resource {
                     if let Ok(recovered) = spell_rewards::original_key_spell(&data) {

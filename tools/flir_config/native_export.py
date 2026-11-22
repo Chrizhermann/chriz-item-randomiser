@@ -25,8 +25,7 @@ from .scripted_sources import (ADAPTER_ID, ITEM, PAYLOAD, RESOURCE, SELECTOR, SO
                                campaign_record)
 from .quest_rewards import QUESTS, quest_spec
 from .prepared import QUEST_CHANGES, applied, require_installed
-from .quest_options import (KANGAXX_RESOURCES, prepare_quest_options, patch_kangaxx_journal,
-                            original_dialogue, original_crypt)
+from .quest_options import KANGAXX_RESOURCES, kangaxx_own_patch, prepare_quest_options, patch_kangaxx_journal
 from .spell_rewards import SPELL, PAYLOAD as KEY_PAYLOAD, original_key_spell, patch_key_spell
 from .original_options import (SPELL_SHIELD_SOURCE, spell_shield_randomized, spell_shield_spec,
                                patch_spell_shield_stock)
@@ -1292,11 +1291,10 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
             expected_hash = index["resources"][resource]["sha256"]
             own_patch = False
             if actual_hash != expected_hash:
-                recover = {"dlg:hlskull": lambda value: original_dialogue("hlskull.dlg", value),
-                           "bcs:crypt526": lambda value: original_crypt("crypt526.bcs", value),
-                           "bcs:crypt202": lambda value: original_crypt("crypt202.bcs", value)}.get(resource)
-                if recover:
-                    own_patch = hashlib.sha256(recover(data)).hexdigest() == expected_hash
+                # The Kangaxx option patches its files again as they are; the
+                # scan read them as the game had them before Apply wrote them.
+                if resource in KANGAXX_RESOURCES:
+                    own_patch = kangaxx_own_patch(resource, data)
                 if resource == SPELL["resource"]:
                     try:
                         own_patch = hashlib.sha256(original_key_spell(data)).hexdigest() == expected_hash

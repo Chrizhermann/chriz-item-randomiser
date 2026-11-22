@@ -530,6 +530,20 @@ def patch_crypt(name: str, data: bytes, refs: dict[int, int]) -> bytes:
     return _crypt_patch(original_crypt(name, data), _crypt_area(name), refs)
 
 
+def kangaxx_own_patch(resource: str, data: bytes) -> bool:
+    """Whether <data>, the game's file of one of KANGAXX_RESOURCES, carries this option's own patch.
+
+    patch_hlskull and patch_crypt recognise it in the file as it is, whatever
+    other mods changed there since, and patch that file again; the export
+    takes such a file as its own, whatever the scan read before Apply wrote it.
+    """
+    if resource not in KANGAXX_RESOURCES:
+        raise ProfileError("Unsupported original-option resource")
+    kind, name = resource.split(":")
+    recover = original_dialogue if kind == "dlg" else original_crypt
+    return recover(f"{name}.{kind}", data) != data
+
+
 def ward_item(refs: dict[int, int]) -> bytes:
     """Original copy/ward.itm with component-520 name, descriptions and icon."""
     _refs(refs, (1502, 1503, 1504))

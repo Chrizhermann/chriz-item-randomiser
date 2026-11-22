@@ -1007,6 +1007,23 @@ pub fn patch_crypt(name: &str, data: &[u8], refs: &BTreeMap<i64, i64>) -> Result
     crypt_patch(&original_crypt(name, data)?, crypt_area(name)?, refs)
 }
 
+/// Whether `data`, the game's file of one of `KANGAXX_RESOURCES`, carries
+/// this option's own patch (`kangaxx_own_patch`).
+///
+/// `patch_hlskull` and `patch_crypt` recognise it in the file as it is,
+/// whatever other mods changed there since, and patch that file again; the
+/// export takes such a file as its own, whatever the scan read before Apply
+/// wrote it.
+pub fn kangaxx_own_patch(resource: &str, data: &[u8]) -> Result<bool> {
+    let original = match resource {
+        "dlg:hlskull" => original_dialogue("hlskull.dlg", data)?,
+        "bcs:crypt526" => original_crypt("crypt526.bcs", data)?,
+        "bcs:crypt202" => original_crypt("crypt202.bcs", data)?,
+        _ => return Err(Error::profile("Unsupported original-option resource")),
+    };
+    Ok(original != data)
+}
+
 /// Original copy/ward.itm with component-520 name, descriptions and icon.
 pub fn ward_item(refs: &BTreeMap<i64, i64>) -> Result<Vec<u8>> {
     refs_valid(refs, [1502, 1503, 1504])?;

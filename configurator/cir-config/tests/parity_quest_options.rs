@@ -136,7 +136,8 @@ mod synthetic_resources {
     use super::*;
     use cir_config::py::put_u32;
     use cir_config::quest_options::{
-        kangaxx_problem, original_crypt, original_dialogue, patch_crypt, patch_hlskull, patch_kangaxx_journal, Dialogue,
+        kangaxx_own_patch, kangaxx_problem, original_crypt, original_dialogue, patch_crypt, patch_hlskull,
+        patch_kangaxx_journal, Dialogue,
     };
     use cir_config::quest_rewards::blocks;
     use cir_config::resources::Tlk;
@@ -554,6 +555,34 @@ mod synthetic_resources {
                 .iter()
                 .any(|row| row.flags & 2 != 0 && contains(trigger_of(&old, row.trigger), b"FLPR_KANGAXX")));
         }
+    }
+
+    /// The scan read the quest files as the game had them before Apply wrote
+    /// them; the export takes the game's file as its own while it carries the
+    /// option's patch, also after another mod rewrote it. In the BG2:EE lab
+    /// of 2026-11-23 the second Apply stopped with "Installed resource
+    /// changed"; the parity cases cover the previous version's double patch.
+    #[test]
+    fn the_export_takes_a_file_with_the_options_own_patch_as_its_own() {
+        let resources = setup();
+        let dialogue = &resources["hlskull.dlg"];
+        let patched = patch_hlskull(dialogue, &refs()).unwrap();
+        let modded = mod_rewrite(&patched, true);
+        for data in [&patched, &modded, &patch_hlskull(&modded, &refs()).unwrap()] {
+            assert!(kangaxx_own_patch("dlg:hlskull", data).unwrap());
+        }
+        for data in [dialogue, &mod_rewrite(dialogue, true)] {
+            assert!(!kangaxx_own_patch("dlg:hlskull", data).unwrap());
+        }
+        for name in ["crypt526.bcs", "crypt202.bcs"] {
+            let resource = format!("bcs:{}", &name[..name.len() - 4]);
+            let original = &resources[name];
+            let patched = patch_crypt(name, original, &BTreeMap::from([(1500, 100), (1501, 101)])).unwrap();
+            assert!(kangaxx_own_patch(&resource, &patched).unwrap(), "{name}");
+            assert!(!kangaxx_own_patch(&resource, original).unwrap(), "{name}");
+        }
+        let error = kangaxx_own_patch("dlg:other", dialogue).unwrap_err();
+        assert_eq!(error.message, "Unsupported original-option resource");
     }
 
     /// Another mod compiled the patched crypt script again, with its own

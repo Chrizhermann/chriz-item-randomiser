@@ -365,6 +365,27 @@ class OriginalQuestOptionTests(unittest.TestCase):
                 self.assertEqual(options.patch_crypt(name, twice, {1500: 7, 1501: 8}),
                                  options.patch_crypt(name, modded, {1500: 7, 1501: 8}))
 
+    def test_the_export_takes_a_file_with_the_options_own_patch_as_its_own(self):
+        """The scan read the quest files as the game had them before Apply wrote
+        them; the export takes the game's file as its own while it carries the
+        option's patch, also after another mod rewrote it. In the BG2:EE lab of
+        2026-11-23 the second Apply stopped with "Installed resource changed"."""
+        dialogue = self.resources["hlskull.dlg"]
+        patched = options.patch_hlskull(dialogue, self.refs)
+        modded = self.mod_rewrite(patched)
+        for data in (patched, modded, options._patch_hlskull(modded, self.refs),
+                     options.patch_hlskull(modded, self.refs)):
+            self.assertTrue(options.kangaxx_own_patch("dlg:hlskull", data))
+        for data in (dialogue, self.mod_rewrite(dialogue)):
+            self.assertFalse(options.kangaxx_own_patch("dlg:hlskull", data))
+        for name in ("crypt526.bcs", "crypt202.bcs"):
+            original = self.resources[name]
+            patched = options.patch_crypt(name, original, {1500: 100, 1501: 101})
+            self.assertTrue(options.kangaxx_own_patch("bcs:" + name[:-4], patched))
+            self.assertFalse(options.kangaxx_own_patch("bcs:" + name[:-4], original))
+        with self.assertRaisesRegex(options.ProfileError, "Unsupported original-option resource"):
+            options.kangaxx_own_patch("dlg:other", dialogue)
+
     def test_another_mods_crypt_script_gets_the_same_decided_blocks(self):
         """The block that opens the crypt is found by its meaning: after a block
         another mod put first, with another opened text, or with none."""
