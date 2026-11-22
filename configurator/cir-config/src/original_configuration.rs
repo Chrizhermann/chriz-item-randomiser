@@ -402,7 +402,7 @@ pub(crate) fn counted(rows: &[&Value]) -> String {
 }
 
 /// Why this game cannot have the Kangaxx option, or `None`; reads the quest
-/// files that are no reviewed original, once for the calls on `scans`.
+/// files once for the calls on `scans`.
 fn kangaxx_problem(catalog: &Value, world: &Value, scans: Option<&Scans>) -> Result<Option<String>> {
     if let Some(found) = scans.and_then(|scans| scans.option_problems.borrow().get("kangaxx").cloned()) {
         return Ok(found);

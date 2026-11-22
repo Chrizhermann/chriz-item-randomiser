@@ -2,9 +2,6 @@
 //! holds the `quest_rewards` helper cases; see
 //! `configurator/parity/patchers/generate.py`), and the reference's
 //! `tests/test_quest_options.py` on the same synthetic resources.
-//!
-//! The reference tests patch `quest_options.ORIGINAL_HASHES` to the synthetic
-//! resources' hashes; those tests need the `parity-overrides` feature.
 
 mod common;
 
@@ -12,7 +9,7 @@ use cir_config::game_text::GameText;
 use cir_config::json::Value;
 use cir_config::quest_options::prepare_quest_options;
 use cir_config::quest_rewards::quests;
-use common::builders::{make_tlk, pinned, sha, u32s};
+use common::builders::{make_tlk, u32s};
 use std::collections::BTreeMap;
 
 const SCENARIO: &str = "quest_options";
@@ -24,6 +21,11 @@ fn matches_the_reference() {
 
 /// `dialogue_fixture(name)`.
 pub fn dialogue_fixture(name: &str) -> Vec<u8> {
+    dialogue_fixture_with(name, b"SetGlobal(\"KangaxxQuest\",\"GLOBAL\",1)\r\n")
+}
+
+/// `dialogue_fixture(name, action)`.
+pub fn dialogue_fixture_with(name: &str, action: &[u8]) -> Vec<u8> {
     let kangaxx = name == "hlskull.dlg";
     let count = if kangaxx { 16 } else { 10 };
     let mut resource = name.split('.').next().unwrap().to_ascii_uppercase().into_bytes();
@@ -60,7 +62,6 @@ pub fn dialogue_fixture(name: &str) -> Vec<u8> {
     data.extend(&states);
     let to = data.len() as u32;
     data.extend(transitions.concat());
-    let action = b"SetGlobal(\"KangaxxQuest\",\"GLOBAL\",1)\r\n";
     let text = data.len() as u32;
     data.extend(action);
     let ao = data.len() as u32;
@@ -103,13 +104,6 @@ fn resources() -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
-fn builders_match_the_pinned_synthetic_hashes() {
-    for (name, data) in resources() {
-        assert_eq!(sha(&data), pinned(SCENARIO, "quest_options.ORIGINAL_HASHES", &name), "{name}");
-    }
-}
-
-#[test]
 fn no_selected_options_changes_nothing() {
     let original = GameText { male: make_tlk(&["old"]), female: Some(make_tlk(&["old"])) };
     assert_eq!(prepare_quest_options(&BTreeMap::new(), &original, false, "en_us").unwrap(), (Vec::new(), original.clone()));
@@ -138,15 +132,17 @@ fn quest_rewards_expose_independent_selected_and_consumed_globals() {
     }
 }
 
-#[cfg(feature = "parity-overrides")]
-mod pinned_synthetic_resources {
+mod synthetic_resources {
     use super::*;
-    use cir_config::error::ErrorKind;
-    use cir_config::quest_options::{original_crypt, original_dialogue, patch_crypt, patch_hlskull, patch_kangaxx_journal};
+    use cir_config::py::put_u32;
+    use cir_config::quest_options::{
+        kangaxx_problem, original_crypt, original_dialogue, patch_crypt, patch_hlskull, patch_kangaxx_journal, Dialogue,
+    };
     use cir_config::quest_rewards::blocks;
     use cir_config::resources::Tlk;
     use cir_config::translations::{self, Texts};
-    use common::builders::{contains, count, parse_dialogue, replace, tlk_text, u32_at, ParsedDialogue};
+    use common::builders::{contains, count, index, parse_dialogue, replace, tlk_text, u32_at, ParsedDialogue};
+    use std::collections::HashMap;
 
     fn refs() -> BTreeMap<i64, i64> {
         (0..22).map(|index| (index, 1000 + index)).collect()
@@ -210,6 +206,34 @@ mod pinned_synthetic_resources {
         assert_eq!(last.flags, 92);
         assert_eq!(last.journal as i64, refs[&20]);
         assert_eq!(new.actions[last.action as usize], b"SetGlobal(\"KangaxxQuest\",\"GLOBAL\",1)\r\n");
+    }
+
+    /// BG2:EE's own HLSKULL.DLG has EET's states and transitions; only the
+    /// texts of its triggers and actions differ, which the patch copies.
+    #[test]
+    fn kangaxx_takes_bg2ees_own_dialogue_too() {
+        let resources = setup();
+        let refs = refs();
+        let game = dialogue_fixture_with("hlskull.dlg", b"SetGlobal(\"KangaxxQuest\",\"GLOBAL\",1)");
+        let eet = parse_dialogue(&patch_hlskull(&resources["hlskull.dlg"], &refs).unwrap());
+        let data = patch_hlskull(&game, &refs).unwrap();
+        let new = parse_dialogue(&data);
+        assert_eq!(
+            (&new.states, &new.transitions, &new.transition_triggers),
+            (&eet.states, &eet.transitions, &eet.transition_triggers)
+        );
+        assert_eq!(new.actions[0], b"SetGlobal(\"KangaxxQuest\",\"GLOBAL\",1)");
+        assert_eq!(new.actions[1..], eet.actions[1..]);
+        assert_eq!(original_dialogue("hlskull.dlg", &data).unwrap(), game);
+        assert_eq!(patch_hlskull(&data, &refs).unwrap(), data);
+        let journal: &[u8] =
+            b"function buildQuestsTable()\r\n\tcreateQuest ( 74458 )\r\n\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\nend\r\n";
+        assert!(contains(&patch_kangaxx_journal(journal, &data).unwrap(), b"createEntry    ( 74458, -1, 1020, {}, nil )"));
+        let mut input = resources.clone();
+        input.insert("hlskull.dlg".to_string(), game.clone());
+        let (output, _) = prepare_quest_options(&input, &GameText::new(make_tlk(&["old"])), true, "en_us").unwrap();
+        let dialogue = &output.iter().find(|(name, _)| name == "hlskull.dlg").unwrap().1;
+        assert_eq!(original_dialogue("hlskull.dlg", dialogue).unwrap(), game);
     }
 
     #[test]
@@ -303,7 +327,7 @@ mod pinned_synthetic_resources {
     }
 
     #[test]
-    fn new_kangaxx_journal_joins_existing_quest_and_rejects_conflicting_registration() {
+    fn new_kangaxx_journal_joins_existing_quest() {
         let resources = setup();
         let dialogue = patch_hlskull(&resources["hlskull.dlg"], &refs()).unwrap();
         let original: &[u8] =
@@ -312,25 +336,220 @@ mod pinned_synthetic_resources {
         assert!(contains(&patched, b"createEntry    ( 74458, -1, 1020, {}, nil )"));
         assert_eq!(patch_kangaxx_journal(&patched, &dialogue).unwrap(), patched);
         assert_eq!(replace(&patched, b"\tcreateEntry    ( 74458, -1, 1020, {}, nil )\r\n", b"", None), original);
-        let conflicting = [original, b"createEntry ( 9, -1, 1020, {}, nil )\r\n"].concat();
-        let error = patch_kangaxx_journal(&conflicting, &dialogue).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Profile);
-        assert!(error.message.contains("another quest"), "{}", error.message);
     }
 
+    /// The new entry then shows without the quest's title; nothing stops.
     #[test]
-    fn changed_source_or_own_generated_bytes_fail_closed() {
+    fn journal_table_without_the_quest_or_with_the_entry_stays_as_it_is() {
+        let resources = setup();
+        let dialogue = patch_hlskull(&resources["hlskull.dlg"], &refs()).unwrap();
+        let quest: &[u8] = b"function buildQuestsTable()\r\n\tcreateQuest ( 74458 )\r\n";
+        for lua in [
+            // No entry of the original journal text.
+            [quest, b"end\r\n"].concat(),
+            // No quest title.
+            b"\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\n".to_vec(),
+            [quest, b"\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\ncreateEntry ( 9, -1, 1020, {}, nil )\r\n"].concat(),
+        ] {
+            assert_eq!(patch_kangaxx_journal(&lua, &dialogue).unwrap(), lua, "{}", String::from_utf8_lossy(&lua));
+        }
+        // Two entries of the original text: the first one with a quest title.
+        let twice =
+            [b"\tcreateEntry ( 1, -1, 54293, {}, nil )\r\n" as &[u8], quest, b"\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\nend\r\n"]
+                .concat();
+        assert!(contains(
+            &patch_kangaxx_journal(&twice, &dialogue).unwrap(),
+            b"\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\n\tcreateEntry    ( 74458, -1, 1020, {}, nil )\r\n"
+        ));
+    }
+
+    fn problem(changed: &[(&str, Vec<u8>)]) -> Option<String> {
+        let resources = resources();
+        let mut found: HashMap<String, Vec<u8>> = HashMap::from([
+            ("dlg:hlskull".to_string(), resources["hlskull.dlg"].clone()),
+            ("bcs:crypt526".to_string(), resources["crypt526.bcs"].clone()),
+            ("bcs:crypt202".to_string(), resources["crypt202.bcs"].clone()),
+        ]);
+        for (resource, data) in changed {
+            found.insert(resource.to_string(), data.clone());
+        }
+        let present = found.clone();
+        kangaxx_problem(|resource| present.contains_key(resource).then(String::new), |_| Ok(found)).unwrap()
+    }
+
+    /// We overwrite: a dialogue other mods changed (more states, an
+    /// interjection, other texts) gets the option's branches and key states
+    /// after its own, and its additions stay.
+    #[test]
+    fn another_mods_dialogue_gets_the_same_decided_branches() {
+        setup();
+        let refs = refs();
+        let mut dlg =
+            Dialogue::new(&dialogue_fixture_with("hlskull.dlg", b"SetGlobal(\"KangaxxQuest\",\"GLOBAL\",2)"), "HLSKULL").unwrap();
+        let rows = vec![dlg.transition(None, None, "", "SetGlobal(\"ModVar\",\"GLOBAL\",1)", None).unwrap()];
+        let interjection = dlg.state(9999, rows) as u32;
+        let (first, count) = (u32_at(&dlg.states[4], 4) as usize, u32_at(&dlg.states[4], 8) as usize);
+        let mut rows = dlg.transitions[first..first + count].to_vec();
+        rows.push(dlg.transition(Some(interjection), Some(777), "Global(\"X\",\"GLOBAL\",0)", "", None).unwrap());
+        let (at, length) = (dlg.transitions.len() as u32, rows.len() as u32);
+        put_u32(&mut dlg.states[4], 4, at);
+        put_u32(&mut dlg.states[4], 8, length);
+        dlg.transitions.extend(rows);
+        // The journal transition carries no journal entry in this version.
+        let journal = u32_at(&dlg.states[10], 4) as usize;
+        put_u32(&mut dlg.transitions[journal], 0, 0x0C);
+        put_u32(&mut dlg.transitions[journal], 4, 0);
+        let modded = dlg.render();
+        let old = parse_dialogue(&modded);
+        let data = patch_hlskull(&modded, &refs).unwrap();
+        let new = parse_dialogue(&data);
+        let base = old.states.len();
+        assert_eq!(new.states.len(), base + 7);
+        assert_eq!(new.states[4], old.states[4]);
+        assert_eq!(new.outgoing(4), old.outgoing(4));
+        for state in [5, 6, 10] {
+            let original = &old.outgoing(state)[0];
+            let (excluded, selected) = (&new.outgoing(state)[0], &new.outgoing(state)[1]);
+            assert_eq!(
+                (excluded.action, &excluded.next_dialogue, excluded.next_state),
+                (original.action, &original.next_dialogue, original.next_state)
+            );
+            assert_eq!(&new.transition_triggers[selected.trigger as usize], b"Global(\"FLPR_KANGAXX\",\"GLOBAL\",1)\r\n");
+            if state == 5 || state == 6 {
+                assert_eq!(selected.next_state as usize, base);
+            } else {
+                assert_eq!((selected.flags & 0x1D0, selected.journal as i64), (0x50, refs[&20]));
+                assert_eq!(
+                    (excluded.flags, excluded.reply, excluded.journal),
+                    (original.flags | 2, original.reply, original.journal)
+                );
+            }
+        }
+        let keys: Vec<usize> = new.outgoing(base + 2).iter().map(|row| row.next_state as usize).collect();
+        assert_eq!(keys, [10, base + 5, base + 3, base + 4, 6]);
+        assert_eq!(original_dialogue("hlskull.dlg", &data).unwrap(), modded);
+        assert_eq!(patch_hlskull(&data, &refs).unwrap(), data);
+        assert_eq!(problem(&[("dlg:hlskull", modded)]), None);
+    }
+
+    /// Bytes changed in the option's own earlier patch: the dialogue is
+    /// patched as it is now, and the result is the decided one again.
+    #[test]
+    fn changed_own_patch_bytes_still_give_the_decided_result() {
         let resources = setup();
         let original = &resources["hlskull.dlg"];
         let dlg = patch_hlskull(original, &refs()).unwrap();
         for offset in [0x34, original.len() + 3, dlg.len() - 1] {
             let mut changed = dlg.clone();
             changed[offset] ^= 1;
-            let error = original_dialogue("hlskull.dlg", &changed).unwrap_err();
-            assert!(error.kind == ErrorKind::Profile || error.is_value_error(), "{offset}: {error:?}");
+            let data = patch_hlskull(&changed, &refs()).unwrap();
+            let new = parse_dialogue(&data);
+            for state in [5, 6, 10] {
+                let guards: Vec<&[u8]> = new
+                    .outgoing(state)
+                    .iter()
+                    .filter(|row| row.flags & 2 != 0)
+                    .map(|row| new.transition_triggers[row.trigger as usize].as_slice())
+                    .collect();
+                assert!(guards.contains(&b"Global(\"FLPR_KANGAXX\",\"GLOBAL\",1)\r\n".as_slice()), "{offset} {state}");
+            }
+            assert_eq!(patch_hlskull(&data, &refs()).unwrap(), data, "{offset}");
         }
-        let changed = [&resources["crypt526.bcs"][..], b"changed"].concat();
-        let error = patch_crypt("crypt526.bcs", &changed, &BTreeMap::from([(1500, 1), (1501, 2)])).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Profile);
+    }
+
+    /// The block that opens the crypt is found by its meaning: after a block
+    /// another mod put first, with another opened text, or with none.
+    #[test]
+    fn another_mods_crypt_script_gets_the_same_decided_blocks() {
+        let resources = setup();
+        let empty = "0 0 0 0 0 0 0 0 0 0 0 0 \"\"OB\n";
+        let mod_block = format!(
+            "CR\nCO\nTR\n16399 0 0 0 0 \"GLOBALModVar\" \"\" OB\n{empty}TR\nCO\nRS\nRE\n100AC\n30OB\n{empty}OB\n{empty}OB\n{empty}1 0 0 0 0\"GLOBALModVar\" \"\" AC\nRE\nRS\nCR\n"
+        )
+        .into_bytes();
+        let original = &resources["crypt526.bcs"];
+        let first_block = blocks(original, 6, b"\n").unwrap().0[0].clone();
+        let no_display = [&first_block[..index(&first_block, b"AC\n269OB")], b"RE\nRS\nCR\n"].concat();
+        let variants: [(&str, Vec<u8>); 4] = [
+            ("mod block first", [b"SC\n" as &[u8], &mod_block, &original[3..]].concat()),
+            ("other text", replace(original, b"35858 0 0 0 0", b"424242 0 0 0 0", Some(1))),
+            ("no display", replace(original, &first_block, &no_display, Some(1))),
+            ("crlf", replace(original, b"\n", b"\r\n", None)),
+        ];
+        let refs = BTreeMap::from([(1500, 100), (1501, 101)]);
+        for (label, data) in variants {
+            let nl: &[u8] = if label == "crlf" { b"\r\n" } else { b"\n" };
+            let patched = patch_crypt("crypt526.bcs", &data, &refs).unwrap();
+            let count_before = count(&data, &[b"CR" as &[u8], nl, b"CO", nl].concat());
+            let (old, _, _) = blocks(&data, count_before, nl).unwrap();
+            let (new, _, _) = blocks(&patched, count_before + 2, nl).unwrap();
+            let at = usize::from(label == "mod block first");
+            assert_eq!(new[..at], old[..at], "{label}");
+            assert!(contains(&new[at], b"16521 2 0 0 0 \"\" \"\" OB"), "{label}");
+            assert!(contains(&new[at], b"100 0 0 0 0\"\" \"\" AC"), "{label}");
+            assert_eq!(count(&new[at + 1], b"116OB"), 1, "{label}");
+            assert_eq!(count(&new[at + 1], b"101 0 0 0 0\"\" \"\" AC"), 1, "{label}");
+            assert!(!contains(&new[at + 1], b"35858 0 0"), "{label}");
+            assert!(contains(&new[at + 2], b"16399 1 1 0 0 \"GLOBALFLPR_KANGAXX\""), "{label}");
+            assert_eq!(original_crypt("crypt526.bcs", &patched).unwrap(), data, "{label}");
+            assert_eq!(patch_crypt("crypt526.bcs", &patched, &refs).unwrap(), patched, "{label}");
+            let other = BTreeMap::from([(1500, 7), (1501, 8)]);
+            assert_eq!(
+                patch_crypt("crypt526.bcs", &patched, &other).unwrap(),
+                patch_crypt("crypt526.bcs", &data, &other).unwrap(),
+                "{label}"
+            );
+        }
+    }
+
+    /// A file that is missing, or that has no place the option changes,
+    /// costs only this option, with the reason.
+    #[test]
+    fn quest_files_the_option_cannot_change() {
+        let resources = setup();
+        assert_eq!(problem(&[]), None);
+        assert_eq!(problem(&[("dlg:hlskull", patch_hlskull(&resources["hlskull.dlg"], &refs()).unwrap())]), None);
+        let mut short = Dialogue::new(&resources["hlskull.dlg"], "HLSKULL").unwrap();
+        put_u32(&mut short.states[10], 8, 0);
+        assert_eq!(
+            problem(&[("dlg:hlskull", short.render())]).as_deref(),
+            Some("Kangaxx items cannot change HLSKULL.DLG: HLSKULL.DLG has no reply in state 10 to change")
+        );
+        let unreadable_reply = "Kangaxx items cannot change HLSKULL.DLG: HLSKULL.DLG has a reply that cannot be read";
+        let mut broken = Dialogue::new(&resources["hlskull.dlg"], "HLSKULL").unwrap();
+        let first = u32_at(&broken.states[5], 4) as usize;
+        put_u32(&mut broken.transitions[first], 0, 2);
+        // A condition the file does not have.
+        put_u32(&mut broken.transitions[first], 12, 9999);
+        assert_eq!(problem(&[("dlg:hlskull", broken.render())]).as_deref(), Some(unreadable_reply));
+        put_u32(&mut broken.transitions[first], 0, 0);
+        // Replies beyond the table.
+        let beyond = broken.transitions.len() as u32;
+        put_u32(&mut broken.states[6], 4, beyond);
+        assert_eq!(problem(&[("dlg:hlskull", broken.render())]).as_deref(), Some(unreadable_reply));
+        let mut unreadable = resources["hlskull.dlg"].clone();
+        // States beyond the file.
+        let length = unreadable.len() as u32;
+        put_u32(&mut unreadable, 12, length);
+        for data in [b"not a dialogue".to_vec(), unreadable] {
+            assert_eq!(
+                problem(&[("dlg:hlskull", data)]).as_deref(),
+                Some("Kangaxx items cannot change HLSKULL.DLG: HLSKULL.DLG cannot be read as a dialogue")
+            );
+        }
+        let unused = replace(&resources["crypt202.bcs"], b"16399 0 0 0 0 \"AR0202UsedCrypt\"", b"16399 5 0 0 0 \"AR0202UsedCrypt\"", None);
+        assert_eq!(
+            problem(&[("bcs:crypt202", unused)]).as_deref(),
+            Some("Kangaxx items cannot change CRYPT202.BCS: CRYPT202.BCS has no block that opens the crypt on the first click")
+        );
+        assert_eq!(
+            problem(&[("bcs:crypt526", b"not a script".to_vec())]).as_deref(),
+            Some("Kangaxx items cannot change CRYPT526.BCS: CRYPT526.BCS cannot be read as a compiled script: it does not start and end with SC")
+        );
+        let only_dialogue = kangaxx_problem(|resource| (resource == "dlg:hlskull").then(String::new), |_| Ok(HashMap::new()));
+        assert_eq!(
+            only_dialogue.unwrap().as_deref(),
+            Some("Kangaxx items need CRYPT526.BCS and CRYPT202.BCS, which this game does not have")
+        );
     }
 }

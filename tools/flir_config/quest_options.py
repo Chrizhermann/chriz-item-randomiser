@@ -1,22 +1,27 @@
 """Campaign-gated original Kangaxx quest alterations.
 
-Only the reviewed compiled resources are accepted. Old dialogue transitions
-remain under the inverse campaign flag; new routes follow Item Randomiser's
-d/hlskull.d exactly. All functions operate on bytes supplied by the caller.
-CIR makes the Flail of Ages change itself when it is installed
+The option changes the quest's conversation (HLSKULL.DLG) and crypt entrance
+scripts (CRYPT526/CRYPT202.BCS) of whatever game it finds: the patch finds the
+places it changes by their meaning (the conversation's states 5, 6 and 10, the
+crypt block that tests the area's UsedCrypt variable for 0) and keeps what
+other mods added. Old dialogue transitions remain under the inverse campaign
+flag; new routes follow Item Randomiser's d/hlskull.d. Its own earlier patch
+is recognised (a recovery trailer in the dialogue, its own guarded blocks in
+the scripts) and replaced. All functions operate on bytes supplied by the
+caller. CIR makes the Flail of Ages change itself when it is installed
 (lib/campaign_patches.tpa).
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-import hashlib
 from pathlib import Path
 import re
 import struct
 
 from .profiles import ProfileError
-from .quest_rewards import _blocks, _global_guard, _newline
-from .game_text import GameText, _string, _table
+from .quest_rewards import _global_guard
+from .game_text import GameText, GameTextError, _string, _table
+from .script_text import block_actions, block_parts, block_triggers, naming, script_blocks
 
 ROOT = Path(__file__).resolve().parents[2]
 KANGAXX_GLOBAL = "FLPR_KANGAXX"
@@ -24,20 +29,11 @@ KANGAXX_GLOBAL = "FLPR_KANGAXX"
 # the game text.
 KANGAXX_LINES = (*(("hlskull.tra", key) for key in range(22)),
                  *(("in-game.tra", key) for key in range(1500, 1505)))
-ORIGINAL_HASHES = {
-    "hlskull.dlg": "c7ea5cd17d5cffe9368bd980200a05fee7e78eacadf3a6cb41de882df62f56bd",
-    "crypt526.bcs": "9230a20a9177fe1eef1723fba0e8daa07e949663682a3bddf18e585c0482efe6",
-    "crypt202.bcs": "ac8fd01b37e902f4484f0cf136def8411be5682aa396ebaabcb1c3723f748aaf",
-}
-# BG2:EE's own HLSKULL.DLG (2.7.3.0); EET installs the one above in override.
-# It has the same states and transitions; only the texts of its triggers and
-# actions differ (no final line breaks, IfValidForPartyDialogue, facing SW),
-# and the patch copies those unchanged.
-BG2EE_HASHES = {
-    "hlskull.dlg": "61f119c7d0bf21b236b169c084e5921f015e365cf39917ba5558e73c4eb8fe6c",
-}
 # The quest's files the Kangaxx option changes.
 KANGAXX_RESOURCES = ("dlg:hlskull", "bcs:crypt526", "bcs:crypt202")
+# The conversation's states the option branches: 5 and 6 lead to the item
+# quest, 10 ends the conversation with the quest's journal entry.
+KANGAXX_STATES = (5, 6, 10)
 _TRAILER = b"FLPROPT1"
 
 
@@ -50,41 +46,30 @@ def kangaxx_problem(hashes: Mapping[str, str],
                     read: Callable[[list[str]], Mapping[str, bytes]]) -> str | None:
     """Why a game cannot have the Kangaxx option, or None.
 
-    The option changes the quest's files as Baldur's Gate II has them, or as
-    it changed them before. <hashes> maps the game's resource identities to
-    their SHA-256; <read>(identities) returns the bytes of the files that are
-    no reviewed original, to recognise this option's own change in them. It
-    is called once at most.
+    <hashes> maps the game's resource identities to their SHA-256; only which
+    files exist matters. <read>(identities) returns the bytes of the quest's
+    files, which the option must be able to change: it is called once, unless a
+    file is missing. Whatever another mod changed in them, the option is
+    written over it.
     """
     missing = [resource for resource in KANGAXX_RESOURCES if resource not in hashes]
     if missing:
         return f"Kangaxx items need {_filenames(missing)}, which this game does not have"
-    filenames = {resource: "{1}.{0}".format(*resource.split(":")) for resource in KANGAXX_RESOURCES}
-    unreviewed = [resource for resource in KANGAXX_RESOURCES if hashes[resource] not in
-                  (ORIGINAL_HASHES[filenames[resource]], BG2EE_HASHES.get(filenames[resource]))]
-    found = read(unreviewed) if unreviewed else {}
-    changed = []
-    for resource in unreviewed:
+    found = read(list(KANGAXX_RESOURCES))
+    problems = []
+    for resource in KANGAXX_RESOURCES:
+        data = found[resource]
         try:
-            (original_dialogue if resource.startswith("dlg:") else original_crypt)(filenames[resource],
-                                                                                   found[resource])
-        except ProfileError:
-            changed.append(resource)
-    if not changed:
+            if resource.startswith("dlg:"):
+                patch_hlskull(data, {key: 1 for key in range(22)})
+            else:
+                patch_crypt("{1}.{0}".format(*resource.split(":")), data, {1500: 1, 1501: 1})
+        except ProfileError as exc:
+            problems.append((resource, str(exc)))
+    if not problems:
         return None
-    them = "it" if len(changed) == 1 else "them"
-    return f"Kangaxx items need {_filenames(changed)} as Baldur's Gate II has {them}; another mod changed {them}"
-
-
-def _check(data: bytes, expected: str, label: str) -> None:
-    if hashlib.sha256(data).hexdigest() != expected:
-        raise ProfileError(f"{label} changed; review the original option adapter")
-
-
-def _original_hash(name: str, data: bytes) -> str | None:
-    """The hash of these bytes when they are a reviewed original of <name>."""
-    digest = hashlib.sha256(data).hexdigest()
-    return digest if digest in (ORIGINAL_HASHES[name], BG2EE_HASHES.get(name)) else None
+    return (f"Kangaxx items cannot change {_filenames([resource for resource, _ in problems])}: "
+            + "; ".join(reason for _, reason in problems))
 
 
 def _texts(path: str) -> dict[int, str]:
@@ -127,31 +112,40 @@ def _seal(data: bytes, original: bytes, refs: dict[int, int]) -> bytes:
     return data + trailer + _TRAILER + struct.pack("<I", len(trailer))
 
 
-def original_dialogue(name: str, data: bytes) -> bytes:
-    """Recover only exact original bytes or a fully verified patch made here."""
-    if name != "hlskull.dlg":
-        raise ProfileError("Unsupported original-option dialogue")
-    if _original_hash(name, data):
-        return data
+def _recover_dialogue(data: bytes) -> bytes | None:
+    """The dialogue under this option's own patch, or None when <data> is no such patch.
+
+    The patch keeps the original bytes after the header and seals the original
+    header, size and text references in a trailer; it counts as its own only
+    when patching the recovered original with them gives <data> again.
+    """
     if len(data) < 12 or data[-12:-4] != _TRAILER:
-        raise ProfileError(f"{name} changed; review original-option dialogue")
+        return None
     length = struct.unpack_from("<I", data, len(data) - 4)[0]
     if length < 60 or length > len(data) - 12:
-        raise ProfileError("Invalid original-option dialogue recovery trailer")
+        return None
     trailer = data[-12 - length:-12]
     size, header, count = struct.unpack_from("<I52sI", trailer)
     if size < 0x34 or size > len(data) - length - 12 or length != 60 + count * 8:
-        raise ProfileError("Invalid original-option dialogue recovery bounds")
+        return None
     refs = dict(struct.unpack_from("<II", trailer, 60 + index * 8) for index in range(count))
     if len(refs) != count:
-        raise ProfileError("Invalid original-option dialogue recovery references")
+        return None
     original = header + data[0x34:size]
-    expected = _original_hash(name, original)
-    if expected is None:
-        raise ProfileError(f"{name} changed; review the original option adapter")
-    if _patch_hlskull(original, refs, expected) != data:
-        raise ProfileError("Original-option dialogue patch changed")
+    try:
+        if _patch_hlskull(original, refs) != data:
+            return None
+    except ProfileError:
+        return None
     return original
+
+
+def original_dialogue(name: str, data: bytes) -> bytes:
+    """The dialogue without this option's own verified patch; any other bytes are the original."""
+    if name != "hlskull.dlg":
+        raise ProfileError("Unsupported original-option dialogue")
+    recovered = _recover_dialogue(data)
+    return data if recovered is None else recovered
 
 
 class _Dialogue:
@@ -193,10 +187,13 @@ class _Dialogue:
                journal: int | None = None) -> None:
         row = self.states[state]
         first, count = struct.unpack_from("<II", row, 4)
+        unreadable = f"{self.name.decode('ascii')}.DLG has a reply that cannot be read"
         if ordinal >= count or first + count > len(self.transitions):
-            raise ProfileError("Original option dialogue transition changed")
+            raise ProfileError(unreadable)
         original = self.transitions[first + ordinal]
         flags, _reply, _journal, trigger_id = struct.unpack_from("<4I", original)
+        if flags & 2 and trigger_id >= len(self.triggers):
+            raise ProfileError(unreadable)
         prior = self.triggers[trigger_id] if flags & 2 else b""
         replacement = []
         for selected in (False, True):
@@ -208,8 +205,9 @@ class _Dialogue:
             if selected and target is not None:
                 struct.pack_into("<8sI", branch, 20, self.name, target)
             if selected and journal is not None:
-                if not flags & 0x50 == 0x50:
-                    raise ProfileError("Original quest unsolved journal changed")
+                # The selected copy adds <journal> as an unsolved quest entry,
+                # whatever kind of entry (if any) the original added.
+                struct.pack_into("<I", branch, 0, (flags | 2) & ~0x180 | 0x50)
                 struct.pack_into("<I", branch, 8, journal)
             replacement.append(branch)
         new_rows = (self.transitions[first:first + ordinal] + replacement +
@@ -242,13 +240,20 @@ class _Dialogue:
         return bytes(out)
 
 
-def _patch_hlskull(data: bytes, refs: dict[int, int], expected: str) -> bytes:
-    _check(data, expected, "HLSKULL.DLG")
+def _patch_hlskull(data: bytes, refs: dict[int, int]) -> bytes:
+    """Branch states 5, 6 and 10 of this HLSKULL.DLG and append the key states after its own."""
     _refs(refs, range(22))
-    dlg = _Dialogue(data, "HLSKULL")
-    if len(dlg.states) != 16 or len(dlg.transitions) != 32:
-        raise ProfileError("Original Kangaxx dialogue layout changed")
-    branch, keys, keys2, onekey, nokey, body, altexit = range(16, 23)
+    try:
+        dlg = _Dialogue(data, "HLSKULL")
+    except (GameTextError, ProfileError):
+        raise ProfileError("HLSKULL.DLG cannot be read as a dialogue") from None
+    for state in KANGAXX_STATES:
+        if state >= len(dlg.states) or struct.unpack_from("<I", dlg.states[state], 8)[0] == 0:
+            raise ProfileError(f"HLSKULL.DLG has no reply in state {state} to change")
+        first, count = struct.unpack_from("<II", dlg.states[state], 4)
+        if first + count > len(dlg.transitions):
+            raise ProfileError("HLSKULL.DLG has a reply that cannot be read")
+    branch, keys, keys2, onekey, nokey, body, altexit = range(len(dlg.states), len(dlg.states) + 7)
     tr = dlg.transition
     dlg.state(refs[0], [tr(keys, reply=refs[1]), tr(body, reply=refs[2]), tr(6, reply=56194)])
     dlg.state(refs[3], [tr(keys2)])
@@ -266,12 +271,22 @@ def _patch_hlskull(data: bytes, refs: dict[int, int], expected: str) -> bytes:
 
 
 def patch_hlskull(data: bytes, refs: dict[int, int]) -> bytes:
-    original = original_dialogue("hlskull.dlg", data)
-    return _patch_hlskull(original, refs, hashlib.sha256(original).hexdigest())
+    """Patch HLSKULL.DLG, or the dialogue under this option's own earlier patch, with refs[0..22]."""
+    return _patch_hlskull(original_dialogue("hlskull.dlg", data), refs)
+
+
+def _journal_pattern(ref: int) -> bytes:
+    return (rb"(?m)^([ \t]*)createEntry[ \t]*\([ \t]*(\d+),[ \t]*-1,[ \t]*"
+            + str(ref).encode() + rb",[ \t]*\{\},[ \t]*nil[ \t]*\)[ \t]*(\r?\n)")
 
 
 def patch_kangaxx_journal(lua: bytes, patched_dialogue: bytes) -> bytes:
-    """Register the appended journal under the installed Kangaxx quest title."""
+    """Register the appended journal under the installed Kangaxx quest title.
+
+    The title is the quest of the original state 10 journal entry. Where the
+    journal table has no such quest, or already lists the new entry, it stays
+    as it is: the entry then shows without that title.
+    """
     original = original_dialogue("hlskull.dlg", patched_dialogue)
     if original == patched_dialogue:
         return lua
@@ -280,100 +295,155 @@ def patch_kangaxx_journal(lua: bytes, patched_dialogue: bytes) -> bytes:
     new_first = struct.unpack_from("<I", new.states[10], 4)[0]
     old_ref = struct.unpack_from("<I", old.transitions[old_first], 8)[0]
     new_ref = struct.unpack_from("<I", new.transitions[new_first + 1], 8)[0]
-
-    def pattern(ref: int) -> bytes:
-        return (rb"(?m)^([ \t]*)createEntry[ \t]*\([ \t]*(\d+),[ \t]*-1,[ \t]*"
-                + str(ref).encode() + rb",[ \t]*\{\},[ \t]*nil[ \t]*\)[ \t]*(\r?\n)")
-
-    matches = list(re.finditer(pattern(old_ref), lua))
-    if len(matches) != 1:
-        raise ProfileError("Kangaxx journal needs one existing BGEE.LUA entry")
-    anchor = matches[0]
-    title = anchor[2]
-    quest = rb"(?m)^[ \t]*createQuest[ \t]*\([ \t]*" + title + rb"[ \t]*\)"
-    if len(re.findall(quest, lua[:anchor.start()])) != 1:
-        raise ProfileError("Kangaxx journal quest title is missing or ambiguous")
-    existing = list(re.finditer(pattern(new_ref), lua))
-    if existing:
-        if len(existing) != 1 or existing[0][2] != title:
-            raise ProfileError("Kangaxx journal text is registered to another quest")
+    if re.search(_journal_pattern(new_ref), lua):
         return lua
-    entry = (anchor[1] + b"createEntry    ( " + title + b", -1, " + str(new_ref).encode()
-             + b", {}, nil )" + anchor[3])
-    return lua[:anchor.end()] + entry + lua[anchor.end():]
+    for anchor in re.finditer(_journal_pattern(old_ref), lua):
+        title = anchor[2]
+        quest = rb"(?m)^[ \t]*createQuest[ \t]*\([ \t]*" + title + rb"[ \t]*\)"
+        if re.search(quest, lua[:anchor.start()]):
+            entry = (anchor[1] + b"createEntry    ( " + title + b", -1, " + str(new_ref).encode()
+                     + b", {}, nil )" + anchor[3])
+            return lua[:anchor.end()] + entry + lua[anchor.end():]
+    return lua
+
+
+_CRYPTS = {"crypt526.bcs": "AR0526", "crypt202.bcs": "AR0202"}
+_GLOBAL = 16399  # Global(), trigger.ids 0x400F
+_SET_GLOBAL = 30  # SetGlobal(), action.ids
+_DISPLAY_STRING_HEAD = 269  # DisplayStringHead(), action.ids
+
+
+def _crypt_area(name: str) -> str:
+    if name not in _CRYPTS:
+        raise ProfileError("Unsupported original crypt script")
+    return _CRYPTS[name]
+
+
+def _nobody(nl: bytes) -> bytes:
+    return b'0 0 0 0 0 0 0 0 0 0 0 0 ""OB' + nl
+
+
+def _trigger(value: bytes, nl: bytes) -> bytes:
+    return b"TR" + nl + value + nl + _nobody(nl) + b"TR" + nl
+
+
+def _display(ref: int, nl: bytes) -> bytes:
+    """DisplayStringHead(Myself,<ref>) as the compiler writes it."""
+    return (b"AC" + nl + b"269OB" + nl + _nobody(nl) + b"OB" + nl + b'0 0 0 0 0 0 0 1 0 0 0 0 ""OB' + nl
+            + b"OB" + nl + _nobody(nl) + str(ref).encode() + b' 0 0 0 0"" "" AC' + nl)
+
+
+def _guarded(triggers, selected: bool) -> bool:
+    """Whether a block tests Global("FLPR_KANGAXX","GLOBAL",1) (or its negation, for not <selected>)."""
+    return any(trigger.opcode == _GLOBAL and trigger.value == 1 and trigger.negated != selected
+               and trigger.strings[0].upper() == b"GLOBAL" + KANGAXX_GLOBAL.encode() for trigger in triggers)
 
 
 def _crypt_patch(data: bytes, area: str, refs: dict[int, int]) -> bytes:
+    """Put the ward stone's two blocks before the crypt block that opens it on the first click.
+
+    That block tests the area's UsedCrypt variable for 0; it is found by its
+    meaning, wherever other mods moved it. It stays for other campaigns.
+    """
     _refs(refs, (1500, 1501))
-    nl = _newline(data)
-    blocks, prefix, suffix = _blocks(data, 6, nl)
-    first = blocks[0]
-    zero = b'0 0 0 0 0 0 0 0 0 0 0 0 ""OB' + nl
-
-    def trigger(value: bytes) -> bytes:
-        return b"TR" + nl + value + nl + zero + b"TR" + nl
-
-    ward = trigger(b'16450 0 0 0 0 "flrward1" "" OB')  # PartyHasItem, trigger.ids 0x4042.
-    quest = trigger(b'16399 1 0 0 0 "GLOBALKangaxxQuest" "" OB')
+    label = f"CRYPT{area[3:]}.BCS"
+    variable = (area + "UsedCrypt").upper().encode()
+    with naming(label):
+        script = script_blocks(data)
+        nl = script.newline
+        found = None
+        for index, block in enumerate(script.blocks):
+            head, conditions, response = block_parts(block, nl)
+            if any(trigger.opcode == _GLOBAL and trigger.value == 0 and not trigger.negated
+                   and trigger.strings[0].upper() == variable for trigger in block_triggers(conditions, nl)):
+                found = index, head, conditions, response, block_actions(response, nl)
+                break
+    if found is None:
+        raise ProfileError(f"{label} has no block that opens the crypt on the first click")
+    index, head, conditions, response, actions = found
+    if not actions:
+        raise ProfileError(f"{label} has no action in the block that opens the crypt")
+    boundary = b"CO" + nl
+    ward = _trigger(b'16450 0 0 0 0 "flrward1" "" OB', nl)  # PartyHasItem, trigger.ids 0x4042.
+    quest = _trigger(b'16399 1 0 0 0 "GLOBALKangaxxQuest" "" OB', nl)
     guard = _global_guard(KANGAXX_GLOBAL, True, nl)
     excluded_guard = _global_guard(KANGAXX_GLOBAL, False, nl)
-    boundary = b"CO" + nl
-    if first.count(boundary) != 2:
-        raise ProfileError("Original crypt block changed")
-    head, conditions, response = first.split(boundary, 2)
-    used = trigger(b'16399 0 0 0 0 "' + area.encode() + b'UsedCrypt" "" OB')
-    advance = b'1 0 0 0 0"' + area.encode() + b'UsedCrypt" "" AC' + nl
-    display = b'35858 0 0 0 0"" "" AC' + nl
-    if conditions.count(used) != 1 or response.count(advance) != 1 or response.count(display) != 1:
-        raise ProfileError("Original crypt gate changed")
-    take = b"AC" + nl + b"116OB" + nl + zero + (b"OB" + nl + zero) * 2
-    take += b'0 0 0 0 0"flrward1" "" AC' + nl
-    selected_response = response.replace(advance, advance + take, 1).replace(
-        display, str(refs[1501]).encode() + b' 0 0 0 0"" "" AC' + nl, 1)
+    take = (b"AC" + nl + b"116OB" + nl + _nobody(nl) + (b"OB" + nl + _nobody(nl)) * 2
+            + b'0 0 0 0 0"flrward1" "" AC' + nl)  # TakePartyItem("flrward1")
+    # The stone is taken right after the block marks the crypt used, or first;
+    # the block's first DisplayStringHead shows the opened text, or it is added.
+    advance = next((action for action in actions if action.opcode == _SET_GLOBAL and action.integer == 1
+                    and action.strings[0].upper() == variable), None)
+    display = next((action for action in actions if action.opcode == _DISPLAY_STRING_HEAD), None)
+    at = advance.end if advance else actions[0].start
+    edits = [(at, at, take)]
+    if display is None:
+        edits.append((actions[-1].end, actions[-1].end, _display(refs[1501], nl)))
+    else:
+        line = response.rindex(nl, display.start, display.end - len(nl)) + len(nl)
+        number = re.match(rb"-?[0-9]+", response[line:display.end])
+        edits.append((line, line + number.end(), str(refs[1501]).encode()))
+    selected_response = response
+    for start, end, value in sorted(edits, reverse=True):
+        selected_response = selected_response[:start] + value + selected_response[end:]
     selected = head + boundary + conditions + guard + ward + quest + boundary + selected_response
     excluded = head + boundary + conditions + excluded_guard + boundary + response
-    # The first original block's second action is DisplayStringHead(Myself).
-    # Reuse its full object/parameter encoding for the sealed-crypt response.
-    action_start = response.index(b"AC" + nl + b"269OB" + nl)
-    display_action = response[action_start:response.index(display) + len(display)]
-    display_action = display_action.replace(display, str(refs[1500]).encode() + b' 0 0 0 0"" "" AC' + nl)
     # The first action follows RESPONSE's weight directly (100AC).
-    blocked_response = b"RS" + nl + b"RE" + nl + b"100" + display_action + b"RE" + nl + b"RS" + nl + b"CR" + nl
-    either_missing = trigger(b'16521 2 0 0 0 "" "" OB')  # OR, trigger.ids 0x4089.
+    blocked_response = (b"RS" + nl + b"RE" + nl + b"100" + _display(refs[1500], nl)
+                        + b"RE" + nl + b"RS" + nl + b"CR" + nl)
+    either_missing = _trigger(b'16521 2 0 0 0 "" "" OB', nl)  # OR, trigger.ids 0x4089.
     either_missing += ward.replace(b'16450 0 0 ', b'16450 0 1 ', 1)
     either_missing += quest.replace(b'16399 1 0 ', b'16399 1 1 ', 1)
     blocked = head + boundary + conditions + guard + either_missing + boundary + blocked_response
-    return prefix + blocked + selected + excluded + b"".join(blocks[1:]) + suffix
+    return (script.prefix + b"".join(script.blocks[:index]) + blocked + selected + excluded
+            + b"".join(script.blocks[index + 1:]) + script.suffix)
 
 
-def original_crypt(name: str, data: bytes) -> bytes:
-    if name not in ("crypt526.bcs", "crypt202.bcs"):
-        raise ProfileError("Unsupported original crypt script")
-    expected = ORIGINAL_HASHES[name]
-    if hashlib.sha256(data).hexdigest() == expected:
-        return data
-    nl = _newline(data)
-    blocks, prefix, suffix = _blocks(data, 8, nl)
-    excluded_guard = _global_guard(KANGAXX_GLOBAL, False, nl)
-    if blocks[2].count(excluded_guard) != 1:
-        raise ProfileError("Original crypt recovery branch changed")
-    original = prefix + blocks[2].replace(excluded_guard, b"", 1) + b"".join(blocks[3:]) + suffix
-    _check(original, expected, name)
-    refs = {}
-    for index, key in ((0, 1500), (1, 1501)):
-        values = re.findall(rb'(?m)^(\d+) 0 0 0 0"" "" AC\r?$', blocks[index])
-        if len(values) != 1:
-            raise ProfileError("Original crypt recovery display changed")
-        refs[key] = int(values[0])
-    area = "AR0526" if name == "crypt526.bcs" else "AR0202"
-    if _crypt_patch(original, area, refs) != data:
-        raise ProfileError("Original crypt patch changed")
+def _recover_crypt(data: bytes, area: str) -> bytes | None:
+    """The script under this option's own patch, or None when <data> carries no such patch.
+
+    The patch is three blocks in a row: the sealed and the opened crypt under
+    the campaign flag, then the original block under its negation. It counts
+    as its own only when patching the recovered script again gives <data>.
+    """
+    try:
+        script = script_blocks(data)
+        nl = script.newline
+        parts = [block_parts(block, nl) for block in script.blocks]
+        triggers = [block_triggers(conditions, nl) for _, conditions, _ in parts]
+        excluded = [index for index, found in enumerate(triggers) if _guarded(found, False)]
+        if len(excluded) != 1 or excluded[0] < 2:
+            return None
+        index = excluded[0]
+        if not all(_guarded(triggers[at], True) for at in (index - 2, index - 1)):
+            return None
+        refs = {}
+        for at, key in ((index - 2, 1500), (index - 1, 1501)):
+            shown = [action.integer for action in block_actions(parts[at][2], nl)
+                     if action.opcode == _DISPLAY_STRING_HEAD]
+            if not shown:
+                return None
+            refs[key] = shown[0]
+        excluded_guard = _global_guard(KANGAXX_GLOBAL, False, nl)
+        original = (script.prefix + b"".join(script.blocks[:index - 2])
+                    + script.blocks[index].replace(excluded_guard, b"", 1)
+                    + b"".join(script.blocks[index + 1:]) + script.suffix)
+        if _crypt_patch(original, area, refs) != data:
+            return None
+    except ProfileError:
+        return None
     return original
 
 
+def original_crypt(name: str, data: bytes) -> bytes:
+    """The crypt script without this option's own verified patch; any other bytes are the original."""
+    recovered = _recover_crypt(data, _crypt_area(name))
+    return data if recovered is None else recovered
+
+
 def patch_crypt(name: str, data: bytes, refs: dict[int, int]) -> bytes:
-    original = original_crypt(name, data)
-    return _crypt_patch(original, "AR0526" if name == "crypt526.bcs" else "AR0202", refs)
+    """Patch a crypt script, or the script under this option's own earlier patch, with refs 1500 and 1501."""
+    return _crypt_patch(original_crypt(name, data), _crypt_area(name), refs)
 
 
 def ward_item(refs: dict[int, int]) -> bytes:

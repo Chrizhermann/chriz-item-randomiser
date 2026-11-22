@@ -59,8 +59,9 @@ from test_postinstall_world_formats import item_record, make_cre, make_sto  # no
 from configurator.parity import codepages  # noqa: E402
 
 OUT = ROOT / "configurator" / "cir-config" / "tests" / "fixtures" / "patchers"
-TABLES = {"quest_options.ORIGINAL_HASHES": quest_options.ORIGINAL_HASHES,
-          "quest_options.BG2EE_HASHES": quest_options.BG2EE_HASHES}
+# Pinned-hash tables a scenario may override (none since the Kangaxx option
+# patches whatever quest files it finds).
+TABLES: dict[str, dict] = {}
 ERROR_KINDS = ((ProfileError, "Profile"), (ScanError, "Scan"), (GameTextError, "GameText"), (KeyError, "Key"),
                (TypeError, "Type"))
 
@@ -231,8 +232,7 @@ def quest_options_scenario(name: str, line_endings: str) -> Scenario:
     resources = quest_option_inputs(line_endings)
     # BG2:EE's own HLSKULL.DLG: no final line break after its action.
     bg2ee = quest_tests.dialogue_fixture("hlskull.dlg", action=b'SetGlobal("KangaxxQuest","GLOBAL",1)')
-    s = Scenario(name, {"quest_options.ORIGINAL_HASHES": {key: sha(value) for key, value in resources.items()},
-                        "quest_options.BG2EE_HASHES": {"hlskull.dlg": sha(bg2ee)}})
+    s = Scenario(name)
     if line_endings == "lf":
         quest_rewards_cases(s)
         for path in ("languages/english/hlskull.tra", "languages/english/in-game.tra",

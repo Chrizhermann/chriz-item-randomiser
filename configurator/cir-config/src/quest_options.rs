@@ -1,23 +1,23 @@
 //! Campaign-gated original Kangaxx quest alterations (the reference's
 //! `quest_options.py`).
 //!
-//! Only the reviewed compiled resources are accepted. Old dialogue transitions
-//! remain under the inverse campaign flag; new routes follow Item Randomiser's
-//! d/hlskull.d exactly. All functions operate on bytes supplied by the caller.
-//! CIR makes the Flail of Ages change itself when it is installed
+//! The option changes the quest's conversation (HLSKULL.DLG) and crypt
+//! entrance scripts (CRYPT526/CRYPT202.BCS) of whatever game it finds: the
+//! patch finds the places it changes by their meaning (the conversation's
+//! states 5, 6 and 10, the crypt block that tests the area's UsedCrypt
+//! variable for 0) and keeps what other mods added. Old dialogue transitions
+//! remain under the inverse campaign flag; new routes follow Item
+//! Randomiser's d/hlskull.d. Its own earlier patch is recognised (a recovery
+//! trailer in the dialogue, its own guarded blocks in the scripts) and
+//! replaced. All functions operate on bytes supplied by the caller. CIR makes
+//! the Flail of Ages change itself when it is installed
 //! (lib/campaign_patches.tpa).
-//!
-//! The reviewed hashes are read through [`crate::pins`] as
-//! `quest_options.ORIGINAL_HASHES`.
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::game_text::{string, table, GameText};
-use crate::py::{
-    ascii_bytes, count_bytes, digits_value, find_bytes, is_line_end, is_line_start, put_u32, replace_bytes, slice, splitn_bytes,
-    u32_le,
-};
-use crate::quest_rewards::{blocks, global_guard, newline};
-use crate::resources::sha256_hex;
+use crate::py::{ascii_bytes, is_line_start, put_u32, replace_bytes, rfind_bytes, u32_le};
+use crate::quest_rewards::global_guard;
+use crate::script_text::{block_actions, block_parts, block_triggers, naming, script_blocks, Trigger};
 use crate::translations::Line;
 use std::collections::{BTreeMap, HashMap};
 
@@ -31,32 +31,12 @@ pub fn kangaxx_lines() -> Vec<Line> {
     let dialogue = (0..22).map(|key| ("hlskull.tra".to_string(), key));
     dialogue.chain((1500..1505).map(|key| ("in-game.tra".to_string(), key))).collect()
 }
-pub const ORIGINAL_HASHES: &[(&str, &str)] = &[
-    ("hlskull.dlg", "c7ea5cd17d5cffe9368bd980200a05fee7e78eacadf3a6cb41de882df62f56bd"),
-    ("crypt526.bcs", "9230a20a9177fe1eef1723fba0e8daa07e949663682a3bddf18e585c0482efe6"),
-    ("crypt202.bcs", "ac8fd01b37e902f4484f0cf136def8411be5682aa396ebaabcb1c3723f748aaf"),
-];
-/// BG2:EE's own HLSKULL.DLG (2.7.3.0); EET installs the one above in
-/// override. It has the same states and transitions; only the texts of its
-/// triggers and actions differ (no final line breaks, IfValidForPartyDialogue,
-/// facing SW), and the patch copies those unchanged.
-pub const BG2EE_HASHES: &[(&str, &str)] =
-    &[("hlskull.dlg", "61f119c7d0bf21b236b169c084e5921f015e365cf39917ba5558e73c4eb8fe6c")];
 /// The quest's files the Kangaxx option changes.
 pub const KANGAXX_RESOURCES: [&str; 3] = ["dlg:hlskull", "bcs:crypt526", "bcs:crypt202"];
+/// The conversation's states the option branches: 5 and 6 lead to the item
+/// quest, 10 ends the conversation with the quest's journal entry.
+pub const KANGAXX_STATES: [usize; 3] = [5, 6, 10];
 const TRAILER: &[u8] = b"FLPROPT1";
-
-/// `ORIGINAL_HASHES[name]` with any test overrides.
-pub fn original_hash(name: &str) -> Result<String> {
-    crate::pins::get("quest_options.ORIGINAL_HASHES", ORIGINAL_HASHES, name).ok_or_else(|| Error::key(name))
-}
-
-/// Whether `digest` is a reviewed original of `name` (`ORIGINAL_HASHES[name]`
-/// or `BG2EE_HASHES.get(name)`, with any test overrides).
-fn reviewed(name: &str, digest: &str) -> Result<bool> {
-    Ok(digest == original_hash(name)?
-        || crate::pins::get("quest_options.BG2EE_HASHES", BG2EE_HASHES, name).is_some_and(|hash| hash == digest))
-}
 
 /// `KANGAXX_RESOURCES`' file names in a sentence: "A", "A and B", "A, B and C".
 fn filenames(resources: &[&str]) -> String {
@@ -76,11 +56,11 @@ fn filenames(resources: &[&str]) -> String {
 
 /// Why a game cannot have the Kangaxx option, or `None`.
 ///
-/// The option changes the quest's files as Baldur's Gate II has them, or as
-/// it changed them before. `hash(identity)` is a game resource's SHA-256, if
-/// the game has it; `read(identities)` returns the bytes of the files that are
-/// no reviewed original, to recognise this option's own change in them. It is
-/// called once at most.
+/// `hash(identity)` is a game resource's SHA-256, if the game has it; only
+/// which files exist matters. `read(identities)` returns the bytes of the
+/// quest's files, which the option must be able to change: it is called once,
+/// unless a file is missing. Whatever another mod changed in them, the option
+/// is written over it.
 pub fn kangaxx_problem(
     hash: impl Fn(&str) -> Option<String>,
     read: impl FnOnce(&[&str]) -> Result<HashMap<String, Vec<u8>>>,
@@ -89,46 +69,28 @@ pub fn kangaxx_problem(
     if !missing.is_empty() {
         return Ok(Some(format!("Kangaxx items need {}, which this game does not have", filenames(&missing))));
     }
-    let filename = |resource: &str| {
-        let (kind, name) = resource.split_once(':').expect("kind:name");
-        format!("{name}.{kind}")
-    };
-    let mut unreviewed = Vec::new();
+    let found = read(&KANGAXX_RESOURCES)?;
+    let mut problems: Vec<(&str, String)> = Vec::new();
     for resource in KANGAXX_RESOURCES {
-        if !reviewed(&filename(resource), &hash(resource).expect("present"))? {
-            unreviewed.push(resource);
-        }
-    }
-    let found = if unreviewed.is_empty() { HashMap::new() } else { read(&unreviewed)? };
-    let mut changed = Vec::new();
-    for resource in unreviewed {
         let data = found.get(resource).ok_or_else(|| Error::key(resource))?;
-        let recovered = if resource.starts_with("dlg:") {
-            original_dialogue(&filename(resource), data)
+        let (kind, name) = resource.split_once(':').expect("kind:name");
+        let patched = if kind == "dlg" {
+            patch_hlskull(data, &(0..22).map(|key| (key, 1)).collect())
         } else {
-            original_crypt(&filename(resource), data)
+            patch_crypt(&format!("{name}.{kind}"), data, &BTreeMap::from([(1500, 1), (1501, 1)]))
         };
-        match recovered {
+        match patched {
             Ok(_) => {}
-            Err(error) if error.kind == ErrorKind::Profile => changed.push(resource),
+            Err(error) if error.kind == ErrorKind::Profile => problems.push((resource, error.message)),
             Err(error) => return Err(error),
         }
     }
-    if changed.is_empty() {
+    if problems.is_empty() {
         return Ok(None);
     }
-    let them = if changed.len() == 1 { "it" } else { "them" };
-    Ok(Some(format!(
-        "Kangaxx items need {} as Baldur's Gate II has {them}; another mod changed {them}",
-        filenames(&changed)
-    )))
-}
-
-fn check(data: &[u8], expected: &str, label: &str) -> Result<()> {
-    if sha256_hex(data) != expected {
-        return Err(Error::profile(format!("{label} changed; review the original option adapter")));
-    }
-    Ok(())
+    let names: Vec<&str> = problems.iter().map(|(resource, _)| *resource).collect();
+    let reasons: Vec<&str> = problems.iter().map(|(_, reason)| reason.as_str()).collect();
+    Ok(Some(format!("Kangaxx items cannot change {}: {}", filenames(&names), reasons.join("; "))))
 }
 
 /// The numbered texts of a mod TRA file (`_texts`), read as UTF-8 like the
@@ -278,44 +240,51 @@ pub fn pad(value: &[u8], size: usize) -> Vec<u8> {
     out
 }
 
-/// Recover only exact original bytes or a fully verified patch made here.
-pub fn original_dialogue(name: &str, data: &[u8]) -> Result<Vec<u8>> {
-    if name != "hlskull.dlg" {
-        return Err(Error::profile("Unsupported original-option dialogue"));
-    }
-    if reviewed(name, &sha256_hex(data))? {
-        return Ok(data.to_vec());
-    }
+/// The dialogue under this option's own patch, or `None` when `data` is no
+/// such patch (`_recover_dialogue`).
+///
+/// The patch keeps the original bytes after the header and seals the
+/// original header, size and text references in a trailer; it counts as its
+/// own only when patching the recovered original with them gives `data`
+/// again.
+fn recover_dialogue(data: &[u8]) -> Result<Option<Vec<u8>>> {
     if data.len() < 12 || &data[data.len() - 12..data.len() - 4] != TRAILER {
-        return Err(Error::profile(format!("{name} changed; review original-option dialogue")));
+        return Ok(None);
     }
     let length = u32_le(data, data.len() - 4) as usize;
     if length < 60 || length > data.len() - 12 {
-        return Err(Error::profile("Invalid original-option dialogue recovery trailer"));
+        return Ok(None);
     }
     let trailer = &data[data.len() - 12 - length..data.len() - 12];
     let size = u32_le(trailer, 0) as usize;
     let header = &trailer[4..56];
     let count = u32_le(trailer, 56) as usize;
     if size < 0x34 || size > data.len() - length - 12 || length != 60 + count * 8 {
-        return Err(Error::profile("Invalid original-option dialogue recovery bounds"));
+        return Ok(None);
     }
     let mut refs = BTreeMap::new();
     for index in 0..count {
         refs.insert(u32_le(trailer, 60 + index * 8) as i64, u32_le(trailer, 64 + index * 8) as i64);
     }
     if refs.len() != count {
-        return Err(Error::profile("Invalid original-option dialogue recovery references"));
+        return Ok(None);
     }
     let original = [header, &data[0x34..size]].concat();
-    let expected = sha256_hex(&original);
-    if !reviewed(name, &expected)? {
-        return Err(Error::profile(format!("{name} changed; review the original option adapter")));
+    match patch_hlskull_dialogue(&original, &refs) {
+        Ok(patched) if patched == data => Ok(Some(original)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind == ErrorKind::Profile => Ok(None),
+        Err(error) => Err(error),
     }
-    if patch_hlskull_original(&original, &refs, &expected)? != data {
-        return Err(Error::profile("Original-option dialogue patch changed"));
+}
+
+/// The dialogue without this option's own verified patch; any other bytes
+/// are the original.
+pub fn original_dialogue(name: &str, data: &[u8]) -> Result<Vec<u8>> {
+    if name != "hlskull.dlg" {
+        return Err(Error::profile("Unsupported original-option dialogue"));
     }
-    Ok(original)
+    Ok(recover_dialogue(data)?.unwrap_or_else(|| data.to_vec()))
 }
 
 /// An editable DLG V1.0 (the reference's `_Dialogue`): new rows and strings
@@ -397,17 +366,17 @@ impl Dialogue {
     pub fn branch(&mut self, state: usize, ordinal: u32, flag: &str, target: Option<u32>, journal: Option<u32>) -> Result<()> {
         let row = self.states.get(state).ok_or_else(|| Error::value("list index out of range"))?.clone();
         let (first, count) = (u32_le(&row, 4) as usize, u32_le(&row, 8) as usize);
+        let unreadable = format!("{}.DLG has a reply that cannot be read", String::from_utf8_lossy(&self.name));
         if ordinal as usize >= count || first + count > self.transitions.len() {
-            return Err(Error::profile("Original option dialogue transition changed"));
+            return Err(Error::profile(unreadable));
         }
         let original = self.transitions[first + ordinal as usize].clone();
         let flags = u32_le(&original, 0);
         let trigger_id = u32_le(&original, 12) as usize;
-        let prior = if flags & 2 != 0 {
-            self.triggers.get(trigger_id).ok_or_else(|| Error::value("list index out of range"))?.clone()
-        } else {
-            Vec::new()
-        };
+        if flags & 2 != 0 && trigger_id >= self.triggers.len() {
+            return Err(Error::profile(unreadable));
+        }
+        let prior = if flags & 2 != 0 { self.triggers[trigger_id].clone() } else { Vec::new() };
         let mut replacement = Vec::new();
         for selected in [false, true] {
             let mut branch = original.clone();
@@ -421,9 +390,9 @@ impl Dialogue {
                     put_u32(&mut branch, 28, target);
                 }
                 if let Some(journal) = journal {
-                    if flags & 0x50 != 0x50 {
-                        return Err(Error::profile("Original quest unsolved journal changed"));
-                    }
+                    // The selected copy adds `journal` as an unsolved quest
+                    // entry, whatever kind of entry (if any) the original added.
+                    put_u32(&mut branch, 0, (flags | 2) & !0x180 | 0x50);
                     put_u32(&mut branch, 8, journal);
                 }
             }
@@ -492,14 +461,28 @@ fn reference(refs: &BTreeMap<i64, i64>, key: i64) -> u32 {
     refs[&key] as u32
 }
 
-fn patch_hlskull_original(data: &[u8], refs: &BTreeMap<i64, i64>, expected: &str) -> Result<Vec<u8>> {
-    check(data, expected, "HLSKULL.DLG")?;
+/// Branch states 5, 6 and 10 of this HLSKULL.DLG and append the key states
+/// after its own (`_patch_hlskull`).
+fn patch_hlskull_dialogue(data: &[u8], refs: &BTreeMap<i64, i64>) -> Result<Vec<u8>> {
     refs_valid(refs, 0..22)?;
-    let mut dlg = Dialogue::new(data, "HLSKULL")?;
-    if dlg.states.len() != 16 || dlg.transitions.len() != 32 {
-        return Err(Error::profile("Original Kangaxx dialogue layout changed"));
+    let mut dlg = match Dialogue::new(data, "HLSKULL") {
+        Ok(dlg) => dlg,
+        Err(error) if matches!(error.kind, ErrorKind::Profile | ErrorKind::GameText) => {
+            return Err(Error::profile("HLSKULL.DLG cannot be read as a dialogue"));
+        }
+        Err(error) => return Err(error),
+    };
+    for state in KANGAXX_STATES {
+        let Some(row) = dlg.states.get(state).filter(|row| u32_le(row, 8) != 0) else {
+            return Err(Error::profile(format!("HLSKULL.DLG has no reply in state {state} to change")));
+        };
+        if u32_le(row, 4) as usize + u32_le(row, 8) as usize > dlg.transitions.len() {
+            return Err(Error::profile("HLSKULL.DLG has a reply that cannot be read"));
+        }
     }
-    let (branch, keys, keys2, onekey, nokey, body, altexit) = (16, 17, 18, 19, 20, 21, 22);
+    let base = dlg.states.len() as u32;
+    let (branch, keys, keys2, onekey, nokey, body, altexit) =
+        (base, base + 1, base + 2, base + 3, base + 4, base + 5, base + 6);
     let r = |key| reference(refs, key);
     let rows = vec![
         dlg.transition(Some(keys), Some(r(1)), "", "", None)?,
@@ -540,11 +523,10 @@ fn patch_hlskull_original(data: &[u8], refs: &BTreeMap<i64, i64>, expected: &str
     seal(&dlg.render(), data, refs)
 }
 
-/// Patch HLSKULL.DLG (original or our own verified patch) with `refs[0..22]`.
+/// Patch HLSKULL.DLG, or the dialogue under this option's own earlier patch,
+/// with `refs[0..22]`.
 pub fn patch_hlskull(data: &[u8], refs: &BTreeMap<i64, i64>) -> Result<Vec<u8>> {
-    let original = original_dialogue("hlskull.dlg", data)?;
-    let expected = sha256_hex(&original);
-    patch_hlskull_original(&original, refs, &expected)
+    patch_hlskull_dialogue(&original_dialogue("hlskull.dlg", data)?, refs)
 }
 
 /// One `re.finditer` match of the createEntry pattern: (start, end,
@@ -650,6 +632,10 @@ fn quest_count(data: &[u8], title: &[u8]) -> usize {
 }
 
 /// Register the appended journal under the installed Kangaxx quest title.
+///
+/// The title is the quest of the original state 10 journal entry. Where the
+/// journal table has no such quest, or already lists the new entry, it stays
+/// as it is: the entry then shows without that title.
 pub fn patch_kangaxx_journal(lua: &[u8], patched_dialogue: &[u8]) -> Result<Vec<u8>> {
     let original = original_dialogue("hlskull.dlg", patched_dialogue)?;
     if original == patched_dialogue {
@@ -662,177 +648,245 @@ pub fn patch_kangaxx_journal(lua: &[u8], patched_dialogue: &[u8]) -> Result<Vec<
     let new_first = u32_le(new.states.get(10).ok_or_else(index_error)?, 4) as usize;
     let old_ref = u32_le(old.transitions.get(old_first).ok_or_else(index_error)?, 8);
     let new_ref = u32_le(new.transitions.get(new_first + 1).ok_or_else(index_error)?, 8);
-    let matches = entries(lua, old_ref);
-    if matches.len() != 1 {
-        return Err(Error::profile("Kangaxx journal needs one existing BGEE.LUA entry"));
-    }
-    let anchor = &matches[0];
-    let title = anchor.title;
-    if quest_count(&lua[..anchor.start], title) != 1 {
-        return Err(Error::profile("Kangaxx journal quest title is missing or ambiguous"));
-    }
-    let existing = entries(lua, new_ref);
-    if !existing.is_empty() {
-        if existing.len() != 1 || existing[0].title != title {
-            return Err(Error::profile("Kangaxx journal text is registered to another quest"));
-        }
+    if !entries(lua, new_ref).is_empty() {
         return Ok(lua.to_vec());
     }
-    let entry = [
-        anchor.indent,
-        b"createEntry    ( ",
-        title,
-        b", -1, ",
-        new_ref.to_string().as_bytes(),
-        b", {}, nil )",
-        anchor.newline,
-    ]
-    .concat();
-    Ok([&lua[..anchor.end], &entry, &lua[anchor.end..]].concat())
+    for anchor in entries(lua, old_ref) {
+        if quest_count(&lua[..anchor.start], anchor.title) > 0 {
+            let entry = [
+                anchor.indent,
+                b"createEntry    ( ",
+                anchor.title,
+                b", -1, ",
+                new_ref.to_string().as_bytes(),
+                b", {}, nil )",
+                anchor.newline,
+            ]
+            .concat();
+            return Ok([&lua[..anchor.end], &entry, &lua[anchor.end..]].concat());
+        }
+    }
+    Ok(lua.to_vec())
 }
 
+const CRYPTS: [(&str, &str); 2] = [("crypt526.bcs", "AR0526"), ("crypt202.bcs", "AR0202")];
+/// Global(), trigger.ids 0x400F.
+const GLOBAL: i64 = 16399;
+/// SetGlobal(), action.ids.
+const SET_GLOBAL: i64 = 30;
+/// DisplayStringHead(), action.ids.
+const DISPLAY_STRING_HEAD: i64 = 269;
+
+fn crypt_area(name: &str) -> Result<&'static str> {
+    CRYPTS
+        .iter()
+        .find(|(crypt, _)| *crypt == name)
+        .map(|(_, area)| *area)
+        .ok_or_else(|| Error::profile("Unsupported original crypt script"))
+}
+
+fn nobody(nl: &[u8]) -> Vec<u8> {
+    [b"0 0 0 0 0 0 0 0 0 0 0 0 \"\"OB" as &[u8], nl].concat()
+}
+
+fn trigger(value: &[u8], nl: &[u8]) -> Vec<u8> {
+    [b"TR" as &[u8], nl, value, nl, &nobody(nl), b"TR", nl].concat()
+}
+
+/// DisplayStringHead(Myself,`reference`) as the compiler writes it.
+fn display(reference: i64, nl: &[u8]) -> Vec<u8> {
+    [
+        b"AC" as &[u8],
+        nl,
+        b"269OB",
+        nl,
+        &nobody(nl),
+        b"OB",
+        nl,
+        b"0 0 0 0 0 0 0 1 0 0 0 0 \"\"OB",
+        nl,
+        b"OB",
+        nl,
+        &nobody(nl),
+        reference.to_string().as_bytes(),
+        b" 0 0 0 0\"\" \"\" AC",
+        nl,
+    ]
+    .concat()
+}
+
+/// Whether a block tests Global("FLPR_KANGAXX","GLOBAL",1) (or its negation,
+/// for not `selected`).
+fn guarded(triggers: &[Trigger], selected: bool) -> bool {
+    let name = [b"GLOBAL" as &[u8], KANGAXX_GLOBAL.as_bytes()].concat();
+    triggers.iter().any(|trigger| {
+        trigger.opcode == GLOBAL
+            && trigger.value == 1
+            && trigger.negated != selected
+            && trigger.strings[0].to_ascii_uppercase() == name
+    })
+}
+
+/// Put the ward stone's two blocks before the crypt block that opens it on
+/// the first click (`_crypt_patch`).
+///
+/// That block tests the area's UsedCrypt variable for 0; it is found by its
+/// meaning, wherever other mods moved it. It stays for other campaigns.
 fn crypt_patch(data: &[u8], area: &str, refs: &BTreeMap<i64, i64>) -> Result<Vec<u8>> {
     refs_valid(refs, [1500, 1501])?;
-    let nl = newline(data)?;
-    let (blocks, prefix, suffix) = blocks(data, 6, nl)?;
-    let first = &blocks[0];
-    let zero = [b"0 0 0 0 0 0 0 0 0 0 0 0 \"\"OB" as &[u8], nl].concat();
-    let trigger = |value: &[u8]| [b"TR", nl, value, nl, &zero, b"TR", nl].concat();
+    let label = format!("CRYPT{}.BCS", &area[3..]);
+    let variable = format!("{area}UsedCrypt").to_ascii_uppercase().into_bytes();
+    let (script, found) = naming(&label, || {
+        let script = script_blocks(data)?;
+        let nl = script.newline;
+        let mut found = None;
+        for (index, block) in script.blocks.iter().enumerate() {
+            let (head, conditions, response) = block_parts(block, nl)?;
+            if block_triggers(&conditions, nl)?.iter().any(|trigger| {
+                trigger.opcode == GLOBAL
+                    && trigger.value == 0
+                    && !trigger.negated
+                    && trigger.strings[0].to_ascii_uppercase() == variable
+            }) {
+                let actions = block_actions(&response, nl)?;
+                found = Some((index, head, conditions, response, actions));
+                break;
+            }
+        }
+        Ok((script, found))
+    })?;
+    let Some((index, head, conditions, response, actions)) = found else {
+        return Err(Error::profile(format!("{label} has no block that opens the crypt on the first click")));
+    };
+    if actions.is_empty() {
+        return Err(Error::profile(format!("{label} has no action in the block that opens the crypt")));
+    }
+    let nl = script.newline;
+    let boundary = [b"CO" as &[u8], nl].concat();
     // PartyHasItem, trigger.ids 0x4042.
-    let ward = trigger(b"16450 0 0 0 0 \"flrward1\" \"\" OB");
-    let quest = trigger(b"16399 1 0 0 0 \"GLOBALKangaxxQuest\" \"\" OB");
+    let ward = trigger(b"16450 0 0 0 0 \"flrward1\" \"\" OB", nl);
+    let quest = trigger(b"16399 1 0 0 0 \"GLOBALKangaxxQuest\" \"\" OB", nl);
     let guard = global_guard(KANGAXX_GLOBAL, true, nl)?;
     let excluded_guard = global_guard(KANGAXX_GLOBAL, false, nl)?;
-    let boundary = [b"CO", nl].concat();
-    if count_bytes(first, &boundary) != 2 {
-        return Err(Error::profile("Original crypt block changed"));
-    }
-    let parts = splitn_bytes(first, &boundary, 2);
-    let (head, conditions, response) = (parts[0], parts[1], parts[2]);
-    let area = area.as_bytes();
-    let used = trigger(&[b"16399 0 0 0 0 \"", area, b"UsedCrypt\" \"\" OB"].concat());
-    let advance = [b"1 0 0 0 0\"", area, b"UsedCrypt\" \"\" AC", nl].concat();
-    let display = [b"35858 0 0 0 0\"\" \"\" AC" as &[u8], nl].concat();
-    if count_bytes(conditions, &used) != 1 || count_bytes(response, &advance) != 1 || count_bytes(response, &display) != 1 {
-        return Err(Error::profile("Original crypt gate changed"));
-    }
-    let mut take = [b"AC", nl, b"116OB", nl, &zero].concat();
+    // TakePartyItem("flrward1").
+    let mut take = [b"AC" as &[u8], nl, b"116OB", nl, &nobody(nl)].concat();
     for _ in 0..2 {
-        take.extend([b"OB", nl, &zero].concat());
+        take.extend([b"OB" as &[u8], nl, &nobody(nl)].concat());
     }
-    take.extend([b"0 0 0 0 0\"flrward1\" \"\" AC", nl].concat());
-    let display_with = |key: i64| [refs[&key].to_string().as_bytes(), b" 0 0 0 0\"\" \"\" AC", nl].concat();
-    let selected_response = replace_bytes(
-        &replace_bytes(response, &advance, &[advance.as_slice(), &take].concat(), Some(1)),
-        &display,
-        &display_with(1501),
-        Some(1),
-    );
-    let selected = [head, &boundary, conditions, &guard, &ward, &quest, &boundary, &selected_response].concat();
-    let excluded = [head, &boundary, conditions, &excluded_guard, &boundary, response].concat();
-    // The first original block's second action is DisplayStringHead(Myself).
-    // Reuse its full object/parameter encoding for the sealed-crypt response.
-    let action_start = find_bytes(response, &[b"AC", nl, b"269OB", nl].concat(), 0)
-        .ok_or_else(|| Error::value("subsection not found"))?;
-    let display_end = find_bytes(response, &display, 0).expect("counted display") + display.len();
-    let display_action = replace_bytes(slice(response, action_start, display_end), &display, &display_with(1500), None);
+    take.extend([b"0 0 0 0 0\"flrward1\" \"\" AC" as &[u8], nl].concat());
+    // The stone is taken right after the block marks the crypt used, or
+    // first; the block's first DisplayStringHead shows the opened text, or it
+    // is added.
+    let advance = actions.iter().find(|action| {
+        action.opcode == SET_GLOBAL && action.integer == 1 && action.strings[0].to_ascii_uppercase() == variable
+    });
+    let shown = actions.iter().find(|action| action.opcode == DISPLAY_STRING_HEAD);
+    let at = advance.map_or(actions[0].start, |action| action.end);
+    let mut edits: Vec<(usize, usize, Vec<u8>)> = vec![(at, at, take)];
+    match shown {
+        None => {
+            let end = actions[actions.len() - 1].end;
+            edits.push((end, end, display(refs[&1501], nl)));
+        }
+        Some(action) => {
+            // The action's parameter line, whose first number is the text.
+            let line = rfind_bytes(&response, nl, action.start, action.end - nl.len())
+                .ok_or_else(|| Error::value("subsection not found"))?
+                + nl.len();
+            let mut end = line + usize::from(response.get(line) == Some(&b'-'));
+            while response.get(end).is_some_and(u8::is_ascii_digit) {
+                end += 1;
+            }
+            edits.push((line, end, refs[&1501].to_string().into_bytes()));
+        }
+    }
+    edits.sort();
+    let mut selected_response = response.clone();
+    for (start, end, value) in edits.into_iter().rev() {
+        selected_response = [&selected_response[..start], &value, &selected_response[end..]].concat();
+    }
+    let selected =
+        [head.as_slice(), &boundary, &conditions, &guard, &ward, &quest, &boundary, &selected_response].concat();
+    let excluded = [head.as_slice(), &boundary, &conditions, &excluded_guard, &boundary, &response].concat();
     // The first action follows RESPONSE's weight directly (100AC).
-    let blocked_response = [b"RS", nl, b"RE", nl, b"100", &display_action, b"RE", nl, b"RS", nl, b"CR", nl].concat();
+    let blocked_response =
+        [b"RS" as &[u8], nl, b"RE", nl, b"100", &display(refs[&1500], nl), b"RE", nl, b"RS", nl, b"CR", nl].concat();
     // OR, trigger.ids 0x4089.
-    let mut either_missing = trigger(b"16521 2 0 0 0 \"\" \"\" OB");
+    let mut either_missing = trigger(b"16521 2 0 0 0 \"\" \"\" OB", nl);
     either_missing.extend(replace_bytes(&ward, b"16450 0 0 ", b"16450 0 1 ", Some(1)));
     either_missing.extend(replace_bytes(&quest, b"16399 1 0 ", b"16399 1 1 ", Some(1)));
-    let blocked = [head, &boundary, conditions, &guard, &either_missing, &boundary, &blocked_response].concat();
-    let mut out = [prefix.as_slice(), &blocked, &selected, &excluded].concat();
-    for block in &blocks[1..] {
+    let blocked = [head.as_slice(), &boundary, &conditions, &guard, &either_missing, &boundary, &blocked_response].concat();
+    let mut out = script.prefix.clone();
+    for block in &script.blocks[..index] {
         out.extend_from_slice(block);
     }
-    out.extend_from_slice(&suffix);
+    out.extend([blocked, selected, excluded].concat());
+    for block in &script.blocks[index + 1..] {
+        out.extend_from_slice(block);
+    }
+    out.extend_from_slice(&script.suffix);
     Ok(out)
 }
 
-/// `re.findall(rb'(?m)^(\d+) 0 0 0 0"" "" AC\r?$', block)`.
-fn display_refs(block: &[u8]) -> Vec<i64> {
-    const TAIL: &[u8] = b" 0 0 0 0\"\" \"\" AC";
-    let mut result = Vec::new();
-    let mut start = 0;
-    while start <= block.len() {
-        if !is_line_start(block, start) {
-            start += 1;
-            continue;
+/// The script under this option's own patch, or `None` when `data` carries
+/// no such patch (`_recover_crypt`).
+///
+/// The patch is three blocks in a row: the sealed and the opened crypt under
+/// the campaign flag, then the original block under its negation. It counts
+/// as its own only when patching the recovered script again gives `data`.
+fn recover_crypt(data: &[u8], area: &str) -> Result<Option<Vec<u8>>> {
+    let recovered = (|| -> Result<Option<Vec<u8>>> {
+        let script = script_blocks(data)?;
+        let nl = script.newline;
+        let parts = script.blocks.iter().map(|block| block_parts(block, nl)).collect::<Result<Vec<_>>>()?;
+        let triggers =
+            parts.iter().map(|(_, conditions, _)| block_triggers(conditions, nl)).collect::<Result<Vec<_>>>()?;
+        let excluded: Vec<usize> = (0..triggers.len()).filter(|&index| guarded(&triggers[index], false)).collect();
+        if excluded.len() != 1 || excluded[0] < 2 {
+            return Ok(None);
         }
-        let mut at = start;
-        while at < block.len() && block[at].is_ascii_digit() {
-            at += 1;
+        let index = excluded[0];
+        if !(index - 2..index).all(|at| guarded(&triggers[at], true)) {
+            return Ok(None);
         }
-        let matched = (at > start)
-            .then(|| literal(block, at, TAIL))
-            .flatten()
-            .and_then(|end| {
-                if block.get(end) == Some(&b'\r') && is_line_end(block, end + 1) {
-                    Some(end + 1)
-                } else {
-                    is_line_end(block, end).then_some(end)
-                }
-            });
-        match matched {
-            Some(end) => {
-                result.push(digits_value(&block[start..at]));
-                start = end.max(start + 1);
-            }
-            None => start += 1,
+        let mut refs = BTreeMap::new();
+        for (at, key) in [(index - 2, 1500), (index - 1, 1501)] {
+            let shown = block_actions(&parts[at].2, nl)?.into_iter().find(|action| action.opcode == DISPLAY_STRING_HEAD);
+            let Some(action) = shown else { return Ok(None) };
+            refs.insert(key, action.integer);
         }
+        let excluded_guard = global_guard(KANGAXX_GLOBAL, false, nl)?;
+        let mut original = script.prefix.clone();
+        for block in &script.blocks[..index - 2] {
+            original.extend_from_slice(block);
+        }
+        original.extend(replace_bytes(&script.blocks[index], &excluded_guard, b"", Some(1)));
+        for block in &script.blocks[index + 1..] {
+            original.extend_from_slice(block);
+        }
+        original.extend_from_slice(&script.suffix);
+        if crypt_patch(&original, area, &refs)? != data {
+            return Ok(None);
+        }
+        Ok(Some(original))
+    })();
+    match recovered {
+        Err(error) if error.kind == ErrorKind::Profile => Ok(None),
+        other => other,
     }
-    result
 }
 
-fn crypt_area(name: &str) -> &'static str {
-    if name == "crypt526.bcs" {
-        "AR0526"
-    } else {
-        "AR0202"
-    }
-}
-
-/// Recover the original crypt script from itself or our verified patch.
+/// The crypt script without this option's own verified patch; any other
+/// bytes are the original.
 pub fn original_crypt(name: &str, data: &[u8]) -> Result<Vec<u8>> {
-    if name != "crypt526.bcs" && name != "crypt202.bcs" {
-        return Err(Error::profile("Unsupported original crypt script"));
-    }
-    let expected = original_hash(name)?;
-    if sha256_hex(data) == expected {
-        return Ok(data.to_vec());
-    }
-    let nl = newline(data)?;
-    let (blocks, prefix, suffix) = blocks(data, 8, nl)?;
-    let excluded_guard = global_guard(KANGAXX_GLOBAL, false, nl)?;
-    if count_bytes(&blocks[2], &excluded_guard) != 1 {
-        return Err(Error::profile("Original crypt recovery branch changed"));
-    }
-    let mut original = [prefix.as_slice(), &replace_bytes(&blocks[2], &excluded_guard, b"", Some(1))].concat();
-    for block in &blocks[3..] {
-        original.extend_from_slice(block);
-    }
-    original.extend_from_slice(&suffix);
-    check(&original, &expected, name)?;
-    let mut refs = BTreeMap::new();
-    for (index, key) in [(0, 1500), (1, 1501)] {
-        let values = display_refs(&blocks[index]);
-        if values.len() != 1 {
-            return Err(Error::profile("Original crypt recovery display changed"));
-        }
-        refs.insert(key, values[0]);
-    }
-    if crypt_patch(&original, crypt_area(name), &refs)? != data {
-        return Err(Error::profile("Original crypt patch changed"));
-    }
-    Ok(original)
+    let area = crypt_area(name)?;
+    Ok(recover_crypt(data, area)?.unwrap_or_else(|| data.to_vec()))
 }
 
-/// Patch a crypt script (original or our own verified patch).
+/// Patch a crypt script, or the script under this option's own earlier
+/// patch, with refs 1500 and 1501.
 pub fn patch_crypt(name: &str, data: &[u8], refs: &BTreeMap<i64, i64>) -> Result<Vec<u8>> {
-    let original = original_crypt(name, data)?;
-    crypt_patch(&original, crypt_area(name), refs)
+    crypt_patch(&original_crypt(name, data)?, crypt_area(name)?, refs)
 }
 
 /// Original copy/ward.itm with component-520 name, descriptions and icon.

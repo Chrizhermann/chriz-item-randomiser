@@ -1,17 +1,15 @@
 """Finite original-option DLG graphs and compiled crypt branches, offline."""
-import hashlib
 from pathlib import Path
 import re
 import struct
 import sys
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from flir_config import quest_options as options, translations
 from flir_config.game_text import GameText
-from flir_config.profiles import ProfileError
+from flir_config.quest_rewards import _blocks
 from flir_config.resources import _Tlk
 from test_postinstall_resources import make_tlk
 from test_game_text import parse_dialogue
@@ -68,9 +66,6 @@ class OriginalQuestOptionTests(unittest.TestCase):
         self.resources = {"hlskull.dlg": dialogue_fixture("hlskull.dlg")}
         self.resources.update({"crypt526.bcs": crypt_fixture("AR0526"),
                                "crypt202.bcs": crypt_fixture("AR0202")})
-        patched = patch.dict(options.ORIGINAL_HASHES,
-                             {name: hashlib.sha256(data).hexdigest() for name, data in self.resources.items()})
-        patched.start(); self.addCleanup(patched.stop)
         self.refs = dict(enumerate(range(1000, 1022)))
 
     def test_kangaxx_original_dialogue_choices_and_actions_remain_for_excluded_campaign(self):
@@ -96,23 +91,20 @@ class OriginalQuestOptionTests(unittest.TestCase):
         texts of its triggers and actions differ, which the patch copies."""
         game = dialogue_fixture("hlskull.dlg", action=b'SetGlobal("KangaxxQuest","GLOBAL",1)')
         eet = parse_dialogue(options.patch_hlskull(self.resources["hlskull.dlg"], self.refs))
-        with self.assertRaisesRegex(ProfileError, "^hlskull.dlg changed; review original-option dialogue$"):
-            options.patch_hlskull(game, self.refs)
-        with patch.dict(options.BG2EE_HASHES, {"hlskull.dlg": hashlib.sha256(game).hexdigest()}):
-            data = options.patch_hlskull(game, self.refs)
-            new = parse_dialogue(data)
-            self.assertEqual((new["states"], new["transitions"], new["transition_triggers"]),
-                             (eet["states"], eet["transitions"], eet["transition_triggers"]))
-            self.assertEqual(new["actions"][0], b'SetGlobal("KangaxxQuest","GLOBAL",1)')
-            self.assertEqual(new["actions"][1:], eet["actions"][1:])
-            self.assertEqual(options.original_dialogue("hlskull.dlg", data), game)
-            self.assertEqual(options.patch_hlskull(data, self.refs), data)
-            journal = (b'function buildQuestsTable()\r\n\tcreateQuest ( 74458 )\r\n'
-                       b'\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\nend\r\n')
-            self.assertIn(b'createEntry    ( 74458, -1, 1020, {}, nil )', options.patch_kangaxx_journal(journal, data))
-            output, _ = options.prepare_quest_options({**self.resources, "hlskull.dlg": game},
-                                                      GameText(make_tlk(["old"])), kangaxx=True)
-            self.assertEqual(options.original_dialogue("hlskull.dlg", output["hlskull.dlg"]), game)
+        data = options.patch_hlskull(game, self.refs)
+        new = parse_dialogue(data)
+        self.assertEqual((new["states"], new["transitions"], new["transition_triggers"]),
+                         (eet["states"], eet["transitions"], eet["transition_triggers"]))
+        self.assertEqual(new["actions"][0], b'SetGlobal("KangaxxQuest","GLOBAL",1)')
+        self.assertEqual(new["actions"][1:], eet["actions"][1:])
+        self.assertEqual(options.original_dialogue("hlskull.dlg", data), game)
+        self.assertEqual(options.patch_hlskull(data, self.refs), data)
+        journal = (b'function buildQuestsTable()\r\n\tcreateQuest ( 74458 )\r\n'
+                   b'\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\nend\r\n')
+        self.assertIn(b'createEntry    ( 74458, -1, 1020, {}, nil )', options.patch_kangaxx_journal(journal, data))
+        output, _ = options.prepare_quest_options({**self.resources, "hlskull.dlg": game},
+                                                  GameText(make_tlk(["old"])), kangaxx=True)
+        self.assertEqual(options.original_dialogue("hlskull.dlg", output["hlskull.dlg"]), game)
 
     def test_kangaxx_new_key_dialogue_has_exact_choices_and_journal_exit(self):
         new = parse_dialogue(options.patch_hlskull(self.resources["hlskull.dlg"], self.refs))
@@ -131,7 +123,7 @@ class OriginalQuestOptionTests(unittest.TestCase):
         for name in ("crypt526.bcs", "crypt202.bcs"):
             original = self.resources[name]
             data = options.patch_crypt(name, original, {1500: 100, 1501: 101})
-            blocks, _prefix, _suffix = options._blocks(data, 8, b"\n")
+            blocks, _prefix, _suffix = _blocks(data, 8, b"\n")
             self.assertIn(b'16399 1 0 0 0 "GLOBALFLPR_KANGAXX"', blocks[0])
             self.assertIn(b'16521 2 0 0 0 "" "" OB', blocks[0])
             self.assertIn(b'16450 0 1 0 0 "flrward1"', blocks[0])
@@ -142,7 +134,7 @@ class OriginalQuestOptionTests(unittest.TestCase):
             self.assertEqual(blocks[1].count(b'116OB'), 1)
             self.assertIn(b'16399 1 1 0 0 "GLOBALFLPR_KANGAXX"', blocks[2])
             self.assertNotIn(b'flrward1', blocks[2])
-            old_blocks, _, _ = options._blocks(original, 6, b"\n")
+            old_blocks, _, _ = _blocks(original, 6, b"\n")
             self.assertEqual(blocks[3:], old_blocks[1:])
             self.assertEqual(options.original_crypt(name, data), original)
             self.assertEqual(options.patch_crypt(name, data, {1500: 100, 1501: 101}), data)
@@ -195,7 +187,7 @@ class OriginalQuestOptionTests(unittest.TestCase):
         self.assertEqual(polish, [4, 7, 16, 20])
         self.assertIn(lines("pl_PL")[0][4], prepared("pl_PL")[1])
 
-    def test_new_kangaxx_journal_joins_existing_quest_and_rejects_conflicting_registration(self):
+    def test_new_kangaxx_journal_joins_existing_quest(self):
         dialogue = options.patch_hlskull(self.resources["hlskull.dlg"], self.refs)
         original = (b'function buildQuestsTable()\r\n\tcreateQuest ( 74458 )\r\n'
                     b'\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\nend\r\n')
@@ -203,17 +195,147 @@ class OriginalQuestOptionTests(unittest.TestCase):
         self.assertIn(b'createEntry    ( 74458, -1, 1020, {}, nil )', patched)
         self.assertEqual(options.patch_kangaxx_journal(patched, dialogue), patched)
         self.assertEqual(patched.replace(b'\tcreateEntry    ( 74458, -1, 1020, {}, nil )\r\n', b''), original)
-        with self.assertRaisesRegex(ProfileError, 'another quest'):
-            options.patch_kangaxx_journal(original + b'createEntry ( 9, -1, 1020, {}, nil )\r\n', dialogue)
 
-    def test_changed_source_or_own_generated_bytes_fail_closed(self):
+    def test_journal_table_without_the_quest_or_with_the_entry_stays_as_it_is(self):
+        """The new entry then shows without the quest's title; nothing stops."""
+        dialogue = options.patch_hlskull(self.resources["hlskull.dlg"], self.refs)
+        quest = b'function buildQuestsTable()\r\n\tcreateQuest ( 74458 )\r\n'
+        for lua in (quest + b'end\r\n',  # no entry of the original journal text
+                    b'\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\n',  # no quest title
+                    quest + b'\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\ncreateEntry ( 9, -1, 1020, {}, nil )\r\n'):
+            with self.subTest(lua=lua):
+                self.assertEqual(options.patch_kangaxx_journal(lua, dialogue), lua)
+        # Two entries of the original text: the first one with a quest title.
+        twice = (b'\tcreateEntry ( 1, -1, 54293, {}, nil )\r\n' + quest
+                 + b'\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\nend\r\n')
+        self.assertIn(b'\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\n\tcreateEntry    ( 74458, -1, 1020, {}, nil )\r\n',
+                      options.patch_kangaxx_journal(twice, dialogue))
+
+    def test_another_mods_dialogue_gets_the_same_decided_branches(self):
+        """We overwrite: a dialogue other mods changed (more states, an
+        interjection, other texts) gets the option's branches and key states
+        after its own, and its additions stay."""
+        dlg = options._Dialogue(dialogue_fixture("hlskull.dlg", action=b'SetGlobal("KangaxxQuest","GLOBAL",2)'),
+                                "HLSKULL")
+        interjection = dlg.state(9999, [dlg.transition(None, action='SetGlobal("ModVar","GLOBAL",1)')])
+        row = dlg.states[4]
+        first, count = struct.unpack_from("<II", row, 4)
+        rows = dlg.transitions[first:first + count] + [dlg.transition(interjection, reply=777, trigger='Global("X","GLOBAL",0)')]
+        struct.pack_into("<II", row, 4, len(dlg.transitions), len(rows))
+        dlg.transitions.extend(rows)
+        # The journal transition carries no journal entry in this version.
+        struct.pack_into("<II", dlg.transitions[struct.unpack_from("<I", dlg.states[10], 4)[0]], 0, 0x0C, 0)
+        modded = dlg.render()
+        old = parse_dialogue(modded)
+        data = options.patch_hlskull(modded, self.refs)
+        new = parse_dialogue(data)
+        base = len(old["states"])
+        self.assertEqual(len(new["states"]), base + 7)
+        self.assertEqual(new["states"][:base][4], old["states"][4])
+        self.assertEqual(outgoing(new, 4), outgoing(old, 4))
+        for state in (5, 6, 10):
+            original = outgoing(old, state)[0]
+            excluded, selected = outgoing(new, state)[:2]
+            self.assertEqual(excluded[4:], original[4:])
+            self.assertEqual(new["transition_triggers"][selected[3]], b'Global("FLPR_KANGAXX","GLOBAL",1)\r\n')
+            if state in (5, 6):
+                self.assertEqual(selected[6], base)
+            else:
+                self.assertEqual((selected[0] & 0x1D0, selected[2]), (0x50, self.refs[20]))
+                self.assertEqual(excluded[:3], (original[0] | 2, original[1], original[2]))
+        self.assertEqual([row[6] for row in outgoing(new, base + 2)], [10, base + 5, base + 3, base + 4, 6])
+        self.assertEqual(options.original_dialogue("hlskull.dlg", data), modded)
+        self.assertEqual(options.patch_hlskull(data, self.refs), data)
+        files = {"dlg:hlskull": modded, "bcs:crypt526": self.resources["crypt526.bcs"],
+                 "bcs:crypt202": self.resources["crypt202.bcs"]}
+        self.assertIsNone(options.kangaxx_problem({key: "" for key in files}, lambda wanted: files))
+
+    def test_changed_own_patch_bytes_still_give_the_decided_result(self):
+        """Bytes changed in the option's own earlier patch: the dialogue is
+        patched as it is now, and the result is the decided one again."""
         dlg = options.patch_hlskull(self.resources["hlskull.dlg"], self.refs)
         for offset in (0x34, len(self.resources["hlskull.dlg"]) + 3, len(dlg) - 1):
             changed = bytearray(dlg); changed[offset] ^= 1
-            with self.subTest(offset=offset), self.assertRaises((ProfileError, ValueError)):
-                options.original_dialogue("hlskull.dlg", bytes(changed))
-        with self.assertRaises(ProfileError):
-            options.patch_crypt("crypt526.bcs", self.resources["crypt526.bcs"] + b"changed", {1500: 1, 1501: 2})
+            with self.subTest(offset=offset):
+                data = options.patch_hlskull(bytes(changed), self.refs)
+                new = parse_dialogue(data)
+                for state in (5, 6, 10):
+                    self.assertIn(b'Global("FLPR_KANGAXX","GLOBAL",1)\r\n',
+                                  [new["transition_triggers"][row[3]] for row in outgoing(new, state) if row[0] & 2])
+                self.assertEqual(options.patch_hlskull(data, self.refs), data)
+
+    def test_another_mods_crypt_script_gets_the_same_decided_blocks(self):
+        """The block that opens the crypt is found by its meaning: after a block
+        another mod put first, with another opened text, or with none."""
+        empty = '0 0 0 0 0 0 0 0 0 0 0 0 ""OB\n'
+        mod_block = ('CR\nCO\nTR\n16399 0 0 0 0 "GLOBALModVar" "" OB\n' + empty + 'TR\nCO\nRS\nRE\n100AC\n30OB\n'
+                     + empty + 'OB\n' + empty + 'OB\n' + empty + '1 0 0 0 0"GLOBALModVar" "" AC\nRE\nRS\nCR\n').encode()
+        original = self.resources["crypt526.bcs"]
+        first_block = _blocks(original, 6, b"\n")[0][0]
+        no_display = first_block[:first_block.index(b"AC\n269OB")] + b"RE\nRS\nCR\n"
+        variants = {"mod block first": b"SC\n" + mod_block + original[3:],
+                    "other text": original.replace(b"35858 0 0 0 0", b"424242 0 0 0 0", 1),
+                    "no display": original.replace(first_block, no_display, 1),
+                    "crlf": original.replace(b"\n", b"\r\n")}
+        for label, data in variants.items():
+            with self.subTest(label):
+                nl = b"\r\n" if label == "crlf" else b"\n"
+                patched = options.patch_crypt("crypt526.bcs", data, {1500: 100, 1501: 101})
+                count = len(_blocks(data, data.count(b"CR" + nl + b"CO" + nl), nl)[0])
+                blocks, _, _ = _blocks(patched, count + 2, nl)
+                at = 1 if label == "mod block first" else 0
+                self.assertEqual(blocks[:at], _blocks(data, count, nl)[0][:at])
+                self.assertIn(b'16521 2 0 0 0 "" "" OB', blocks[at])
+                self.assertIn(b'100 0 0 0 0"" "" AC', blocks[at])
+                self.assertEqual(blocks[at + 1].count(b"116OB"), 1)
+                self.assertEqual(blocks[at + 1].count(b'101 0 0 0 0"" "" AC'), 1)
+                self.assertNotIn(b"35858 0 0", blocks[at + 1])
+                self.assertIn(b'16399 1 1 0 0 "GLOBALFLPR_KANGAXX"', blocks[at + 2])
+                self.assertEqual(options.original_crypt("crypt526.bcs", patched), data)
+                self.assertEqual(options.patch_crypt("crypt526.bcs", patched, {1500: 100, 1501: 101}), patched)
+                self.assertEqual(options.patch_crypt("crypt526.bcs", patched, {1500: 7, 1501: 8}),
+                                 options.patch_crypt("crypt526.bcs", data, {1500: 7, 1501: 8}))
+
+    def test_quest_files_the_option_cannot_change(self):
+        """A file that is missing, or that has no place the option changes,
+        costs only this option, with the reason."""
+        files = {"dlg:hlskull": self.resources["hlskull.dlg"], "bcs:crypt526": self.resources["crypt526.bcs"],
+                 "bcs:crypt202": self.resources["crypt202.bcs"]}
+
+        def problem(changed):
+            found = {**files, **changed}
+            return options.kangaxx_problem({key: "" for key in found}, lambda wanted: found)
+
+        self.assertIsNone(problem({}))
+        self.assertIsNone(problem({"dlg:hlskull": options.patch_hlskull(files["dlg:hlskull"], self.refs)}))
+        short = options._Dialogue(files["dlg:hlskull"], "HLSKULL")
+        struct.pack_into("<I", short.states[10], 8, 0)
+        self.assertEqual(problem({"dlg:hlskull": short.render()}),
+                         "Kangaxx items cannot change HLSKULL.DLG: HLSKULL.DLG has no reply in state 10 to change")
+        broken = options._Dialogue(files["dlg:hlskull"], "HLSKULL")
+        first = struct.unpack_from("<I", broken.states[5], 4)[0]
+        struct.pack_into("<I", broken.transitions[first], 0, 2)
+        struct.pack_into("<I", broken.transitions[first], 12, 9999)  # a condition the file does not have
+        self.assertEqual(problem({"dlg:hlskull": broken.render()}),
+                         "Kangaxx items cannot change HLSKULL.DLG: HLSKULL.DLG has a reply that cannot be read")
+        struct.pack_into("<I", broken.transitions[first], 0, 0)
+        struct.pack_into("<I", broken.states[6], 4, len(broken.transitions))  # replies beyond the table
+        self.assertEqual(problem({"dlg:hlskull": broken.render()}),
+                         "Kangaxx items cannot change HLSKULL.DLG: HLSKULL.DLG has a reply that cannot be read")
+        unreadable = bytearray(files["dlg:hlskull"])
+        struct.pack_into("<I", unreadable, 12, len(unreadable))  # states beyond the file
+        for data in (b"not a dialogue", bytes(unreadable)):
+            self.assertEqual(problem({"dlg:hlskull": data}),
+                             "Kangaxx items cannot change HLSKULL.DLG: HLSKULL.DLG cannot be read as a dialogue")
+        unused = files["bcs:crypt202"].replace(b'16399 0 0 0 0 "AR0202UsedCrypt"', b'16399 5 0 0 0 "AR0202UsedCrypt"')
+        self.assertEqual(problem({"bcs:crypt202": unused}),
+                         "Kangaxx items cannot change CRYPT202.BCS: "
+                         "CRYPT202.BCS has no block that opens the crypt on the first click")
+        self.assertEqual(problem({"bcs:crypt526": b"not a script"}),
+                         "Kangaxx items cannot change CRYPT526.BCS: CRYPT526.BCS cannot be read as a compiled "
+                         "script: it does not start and end with SC")
+        self.assertEqual(options.kangaxx_problem({"dlg:hlskull": ""}, lambda wanted: {}),
+                         "Kangaxx items need CRYPT526.BCS and CRYPT202.BCS, which this game does not have")
 
 
 if __name__ == "__main__":

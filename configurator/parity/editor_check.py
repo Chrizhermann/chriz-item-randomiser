@@ -20,12 +20,9 @@ options also in games of other languages.
 """
 from __future__ import annotations
 
-import contextlib
 import copy
-import hashlib
 import http.client
 import json
-import os
 from pathlib import Path
 import re
 import struct
@@ -343,31 +340,13 @@ OPTIONS_PRESET = {"id": "bg2-original", "items": "extended", "targets": "extende
                   "options": {"scrolls": True, "more_spell_shield": True, "cursed_disguise": True}}
 
 
-# Kangaxx's quest files, synthetic: the phases that apply the option pin their
-# hashes (pinned()), as the reference's tests patch ORIGINAL_HASHES.
+# Kangaxx's quest files, synthetic: the option patches whatever quest files
+# the game has.
 QUEST_FILES = {"hlskull.dlg": dialogue_fixture("hlskull.dlg"), "crypt526.bcs": crypt_fixture("AR0526"),
                "crypt202.bcs": crypt_fixture("AR0202")}
 # A journal table with Kangaxx's quest, which the option adds an entry to.
 KANGAXX_JOURNAL = (b'function buildQuestsTable()\r\n\tcreateQuest ( 74458 )\r\n'
                    b'\tcreateEntry ( 74458, -1, 54293, {}, nil )\r\nend\r\n')
-
-
-@contextlib.contextmanager
-def pinned(folder: Path):
-    """The scans and editors started meanwhile take QUEST_FILES as Kangaxx's
-    reviewed originals (CIR_PIN_OVERRIDES, which both sides read)."""
-    path = folder / "pins.json"
-    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in QUEST_FILES.items()}
-    path.write_text(json.dumps({"quest_options.ORIGINAL_HASHES": hashes}), encoding="utf-8")
-    before = os.environ.get("CIR_PIN_OVERRIDES")
-    os.environ["CIR_PIN_OVERRIDES"] = str(path)
-    try:
-        yield
-    finally:
-        if before is None:
-            del os.environ["CIR_PIN_OVERRIDES"]
-        else:
-            os.environ["CIR_PIN_OVERRIDES"] = before
 
 
 def add_option_resources(game: Path, language: str = "en_US", *, kangaxx: bool = False) -> None:
@@ -580,8 +559,7 @@ def apply_phase(root: Path, platform: str, area: str, attempts: int = 3,
     for attempt in range(1, attempts + 1):
         folder = root / f"apply-{name.replace(' ', '-')}-{attempt}"
         folder.mkdir()
-        with pinned(folder) if language else contextlib.nullcontext():
-            results, trees = apply_attempt(folder / "attempt", platform, area, options, language)
+        results, trees = apply_attempt(folder / "attempt", platform, area, options, language)
         refused = any(OPEN_GAME in text for outcomes in results.values() for _, (_, _, _, text) in outcomes)
         if refused and attempt < attempts:
             print(f"apply {name}: a game, loader or installer ran during attempt {attempt}; repeating",

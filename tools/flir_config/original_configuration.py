@@ -130,7 +130,7 @@ def _original_target(row: dict, resource_hash: str) -> dict:
 
 def _kangaxx_problem(catalog: dict, world: dict, scans: Scans | None = None) -> str | None:
     """Why this game cannot have the Kangaxx option, or None; reads the quest
-    files that are no reviewed original, once for the calls on ``scans``."""
+    files once for the calls on ``scans``."""
     def read(resources: list[str]) -> dict[str, bytes]:
         with GameResources(Path(catalog["game_root"]),
                            {kind: RESOURCE_TYPES[kind] for kind in ("dlg", "bcs")}) as reader:

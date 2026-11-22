@@ -1,7 +1,6 @@
 """Editor workflows reuse the configurator's synthetic installation fixture."""
 from contextlib import ExitStack, contextmanager, nullcontext
 from copy import deepcopy
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -254,10 +253,6 @@ class EditorTests(unittest.TestCase):
         cursed = "Cursed disguise items need one of the cursed items they disguise, which this game does not have"
         quest = {"hlskull.dlg": dialogue_fixture("hlskull.dlg"), "crypt526.bcs": crypt_fixture("AR0526"),
                  "crypt202.bcs": crypt_fixture("AR0202")}
-        reviewed = patch.dict(quest_options.ORIGINAL_HASHES,
-                              {name: hashlib.sha256(data).hexdigest() for name, data in quest.items()})
-        reviewed.start()
-        self.addCleanup(reviewed.stop)
 
         def recommended():
             fx.refresh()
@@ -291,13 +286,19 @@ class EditorTests(unittest.TestCase):
         (fx.override / "hlskull.dlg").write_bytes(
             quest_options.patch_hlskull(quest["hlskull.dlg"], dict(enumerate(range(1000, 1022)))))
         self.assertEqual(recommended(), {})
-        # Another mod's version of a quest file.
+        # Another mod's version of a quest file: we overwrite it.
         (fx.override / "hlskull.dlg").write_bytes(
             dialogue_fixture("hlskull.dlg", action=b'SetGlobal("KangaxxQuest","GLOBAL",2)\r\n'))
-        changed = "Kangaxx items need HLSKULL.DLG as Baldur's Gate II has it; another mod changed it"
-        self.assertEqual(recommended(), {"kangaxx": changed})
-        refused({"kangaxx": True}, changed)
+        self.assertEqual(recommended(), {})
+        # A crypt script without the block the option changes.
+        (fx.override / "crypt202.bcs").write_bytes(quest["crypt202.bcs"].replace(
+            b'16399 0 0 0 0 "AR0202UsedCrypt"', b'16399 5 0 0 0 "AR0202UsedCrypt"'))
+        unchangeable = ("Kangaxx items cannot change CRYPT202.BCS: "
+                        "CRYPT202.BCS has no block that opens the crypt on the first click")
+        self.assertEqual(recommended(), {"kangaxx": unchangeable})
+        refused({"kangaxx": True}, unchangeable)
         (fx.override / "hlskull.dlg").write_bytes(quest["hlskull.dlg"])
+        (fx.override / "crypt202.bcs").write_bytes(quest["crypt202.bcs"])
         for name in ("crypt202.bcs", "scrl8x.itm", "brac06.itm"):
             (fx.override / name).unlink()
         self.assertEqual(recommended(), {
