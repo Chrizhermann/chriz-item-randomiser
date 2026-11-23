@@ -573,7 +573,7 @@ in AR0202 or AR0205 and never in AR0705 (`elsewhere`). A group place gives its r
 its other members only, as the Ust Natha gate guards' group (`uddoor.flg`) does without
 the guard that exists in AR2200 only, and is left out when none of the members the game
 has is left. Not listed are creatures that leave only when they die, whose reward drops as loot
-(at the party's feet when no body is left), and creatures that appear on the usual way
+(lost when no body is left), and creatures that appear on the usual way
 into their content (Jalantha Mistmyr once the party gives Pumberlie gold, Gretek's gang
 when Gorpel Hind first speaks, the sirine queen with Evalt's quest). Also not listed, as
 reviewed and kept, are the Iron Throne's leaders (on the chapter 5 path; chapter 7
@@ -774,8 +774,8 @@ RR#ARAN2) at his corpse. Each is drawn among those who can use the reward, else 
 all, as Item Randomiser draws them. So on Aran's side the vampire carries the reward
 and drops it when killed, and on Bodhi's side it lies at the corpse of whichever of the
 thief and Aran dies first. A vampire killed before the reward reached it leaves no
-body, since a mist replaces it. The reward then falls at a party member's feet, and a
-message names it ([campaign runtime](campaign-runtime-prototype.md)). Alive, the
+body, since a mist replaces it, and the reward is lost
+([campaign runtime](campaign-runtime-prototype.md)). Alive, the
 thieves and Aran never take it: on Aran's side they are the party's allies, and Rogue
 Rebalancing removes the living thieves once Aran is dead. Bodhi's side must kill Aran
 (BODHI.DLG asks for `Dead("aran")`). Nothing is given twice, so no second copy needs

@@ -2124,8 +2124,7 @@ function Adapter:_observe_ground(pending, receipt)
     return self:_on_ground(pending, receipt, pile, pending.created_pointer)
 end
 
--- On the ground where the dead target lies, or at a party member's feet;
--- anyone may pick it up.
+-- On the ground where the dead target lies; anyone may pick it up.
 function Adapter:_on_ground(pending, receipt, pile, item_pointer)
     local supported, reason = self:_supported(receipt.payload)
     if not supported then return nil, reason end
@@ -2395,8 +2394,8 @@ end
 -- where it began (Adapter:_settle_endpoint): a living creature its items, a
 -- dead one its body and the ground piles of its area (its death drop puts its
 -- items there), one gone without a body the piles, where its death drop put
--- what it held, and a container its area does not have the piles, where its
--- reward fell at a party member's feet (Adapter:_gone). A party member keeps
+-- what it held, and a container its area does not have nothing: its reward is
+-- lost (Adapter:_gone). A party member keeps
 -- its items, alive or dead, in any area.
 -- A store took its reward at once, and its stock row tells (FLPRShop). Its
 -- holder tells the core where it is. Nothing is created, moved or read in

@@ -194,7 +194,7 @@ class UiAdapterTests(unittest.TestCase):
         # BG:EE lab's popup read "randomiser-campaignslast-error.txt" (2026-11-23).
         tra = (ROOT / "languages" / "english" / "in-game.tra").read_text(encoding="utf-8")
         messages = re.findall(r"^@(17\d\d)=~([^~]*)~", tra, re.MULTILINE)
-        self.assertEqual([number for number, _ in messages][:9], [str(n) for n in range(1700, 1709)])
+        self.assertEqual([number for number, _ in messages], [str(n) for n in range(1700, 1707)])
         details = [text for _, text in messages if "last-error.txt" in text]
         self.assertEqual(len(details), 3)
         for text in details:

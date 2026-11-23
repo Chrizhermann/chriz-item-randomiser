@@ -5,7 +5,8 @@ a reward needs a fallback that always works (Chris, 2026-10-22). Until CIR 1.0.2
 waited forever (`TARGET_NOT_ALIVE`). `GiveItemCreate` cannot help: on a corpse it puts the
 item into the backpack, where nobody can take it. Since 1.0.3 the reward goes to the
 ground where the corpse lies, once the party is in that area. Where the creature left
-no body, it goes to the ground at a party member's feet
+no body, 1.0.3 and 1.0.4 dropped it at a party member's feet; since
+the simplification of 2026-11-22 (`804aec4`, unreleased) it is lost
 ([below](#a-creature-that-left-no-body-since-103)).
 
 A creature turned to stone is no corpse (Chris, 2026-11-02, on Tamah in Mutamin's
@@ -115,6 +116,12 @@ recipient and never put at its original place.
 
 ## A creature that left no body (since 1.0.3)
 
+**Removed by the simplification of 2026-11-22 (`804aec4`, unreleased).** Such a reward is lost
+now: `Adapter:_gone` makes inspection report `TARGET_GONE`, and the host marks the
+delivery lost (`Controller:lose_delivery`). Nothing is dropped and no message is
+shown; in-game.tra @1707 was removed with it (2026-11-23). The rest of this section
+records how 1.0.3 and 1.0.4 dropped it, and the game facts it relied on.
+
 Some creatures leave no corpse when they die. Bodhi's vampires in chapter 3 are an
 example (BG2:EE 2.7.3.0, read from the game files only):
 
@@ -187,6 +194,12 @@ The fake-engine tests cover each of these cases (`tests/test_campaign_native_cre
 `tests/test_chapter3_runtime.py`, `tests/test_campaign_native_host.py`).
 
 ## A container that is not in its area (since 1.0.5)
+
+**Removed by the simplification of 2026-11-22 (`804aec4`, unreleased), before 1.0.5 was
+released.** Such a reward is lost now (`TARGET_GONE`, then `Controller:lose_delivery`),
+and a parked one whose container is still missing settles as lost
+(`Adapter:settle_parked`). Nothing is dropped; in-game.tra @1708 was removed with it
+(2026-11-23). The rest of this section records the design that was dropped.
 
 A container target is part of its area file: Apply takes only a script name that one
 container of the area has, and the runtime finds it by that name (`fixture_container`
@@ -268,12 +281,8 @@ drop's own adds may get it.
   gone (`Run` then finds no creature, and the item is lost), or the reward went with it.
   The creature's object no longer exists, nothing like the reward has come to the
   ground, and nothing like it is on its way there. `DEATH_DROP_TICKS` after CIR saw the
-  object gone, the reward falls at a party member's feet, with the message of a
-  [creature that left no body](#a-creature-that-left-no-body-since-103)
-  (`Adapter:_lost_reward`), whether or not its death counted.
-  - The member is chosen, and the drop is made and followed, as there.
-  - While no member can drop it, it waits. It has a settling time of its own, from when
-    CIR found it nowhere.
+  object gone, the reward is lost (`Adapter:_find_dropped`, receipt `lost`), whether or
+  not its death counted. Until `804aec4` it fell at a party member's feet instead.
   - Only the piles of the area the delivery began in can tell where the reward is, and
     only while the party has not left that area: an area's objects leave memory with it
     and come back as other objects. After the party left, the reward parks
@@ -326,8 +335,7 @@ has one item of that name more than before, the reward arrived; otherwise CIR gi
 it then.
 
 - **What was proven stands.** A reward pinned in its creature is held, one pinned in
-  its container confirmed, one found or pinned on the ground confirmed there, with
-  its message to the player where it lies at a party member's feet
+  its container confirmed, one found or pinned on the ground confirmed there
   (`Adapter:_left`). A quest recipient is followed into any area, but a reward
   found on the ground lies in the area its delivery began in: once the party has
   left that area, what was found stands too (`Adapter:_ground_left`).
@@ -352,12 +360,12 @@ it then.
     its body, else on the ground;
   - a creature gone without a body, its death counted: in the ground piles, where
     its death drop also put what it had of that name before;
-  - a container: in it;
+  - a container: in it, and one its area no longer has: lost;
   - a store: its stock row, which the reward's insertion wrote (FLPRShop).
 
   What arrived is held (a creature target) or confirmed. Otherwise it is delivered
-  again, where it would have gone: a dead creature's at its corpse, a vanished one's
-  at a party member's feet. A quest recipient is followed into any area, and its
+  again, where it would have gone: a dead creature's at its corpse. A creature gone
+  without a body whose reward is not in the piles loses it. A quest recipient is followed into any area, and its
   parked reward is counted at the recipient that would get it now: the marked party
   member, else the protagonist (`Adapter:_recipient`).
 - **It waits** while an item message of that name is queued anywhere, while the
@@ -381,8 +389,6 @@ What still stops CIR, or is not covered:
 - a reward whose death drop CIR never saw: if the drop ran before the message and the
   party left within `DEATH_DROP_TICKS`, the reward stays in the body where nobody can
   take it, and the settle counts it there as arrived;
-- no message for a reward at a party member's feet that only the settle finds: it
-  cannot tell whose feet;
 - a parked reward whose creature is gone from the game alive waits for it, as a
   pending one does;
 - a parked quest reward whose recipient changed between the start of its delivery
@@ -400,15 +406,9 @@ What still stops CIR, or is not covered:
   from one that has not appeared yet. Its reward still waits. While its reward is on
   its way, such a target is followed as [above](#a-creature-that-dies-while-its-reward-is-on-its-way-since-103).
 - A missing creature whose script name another creature shares (the three Arans
-  share `aran`) gets its reward at the party's feet once any of them has died, even
-  if the place's own one only appears later. The game's own `Dead()` treats them as
-  one person, too. The reward is not lost, but it can arrive early.
-- While no party member in that area can drop it, the reward waits there. If the
-  party leaves the area first, it waits until the party comes back.
-- Not yet checked in a 2.7.3.0 lab:
-  - that the engine counts these vampires' deaths;
-  - `CreateItem` and `DropItem` on a living party member;
-  - the info popup during a fight.
+  share `aran`) loses its reward once any of them has died, even if the place's own
+  one only appears later. The game's own `Dead()` treats them as one person, too.
+- Not yet checked in a 2.7.3.0 lab: that the engine counts these vampires' deaths.
 - An item of the reward's name put into a reused pile while the reward's add still
   waits, other than by a queued add, stops the campaign (`DELIVERY_EARLY_ITEM`): it
   would come before the reward. So does the reward taken out of the pile within one
