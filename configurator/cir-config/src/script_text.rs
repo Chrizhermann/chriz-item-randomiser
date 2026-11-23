@@ -161,6 +161,44 @@ pub fn named(call: &Call, names: &[&str]) -> bool {
     names.iter().any(|name| call.name.eq_ignore_ascii_case(name.as_bytes()))
 }
 
+/// The calls of `text` that test the campaign flag `flag` set (true) or clear
+/// (false): `Global("<flag>","GLOBAL",1)` and its negation, in any letter
+/// case; `None` when `text` is no call sequence (`flag_tests`).
+pub fn flag_tests(text: &[u8], flag: &str) -> Option<Vec<(Call, bool)>> {
+    let found = calls(text)?;
+    let wanted = flag.as_bytes().to_ascii_uppercase();
+    let upper = |value: Option<&[u8]>| value.unwrap_or(b"").to_ascii_uppercase();
+    Some(
+        found
+            .into_iter()
+            .filter_map(|call| {
+                let name = call.name.to_ascii_lowercase();
+                let tests = (name == b"global" || name == b"!global")
+                    && call.args.len() == 3
+                    && upper(string_argument(text, &call, 0)) == wanted
+                    && upper(string_argument(text, &call, 1)) == b"GLOBAL"
+                    && integer_argument(text, &call, 2, None) == Some(1);
+                let set = name == b"global";
+                tests.then_some((call, set))
+            })
+            .collect(),
+    )
+}
+
+/// `text` without one call and the rest of its line (`without_call`).
+pub fn without_call(text: &[u8], call: &Call) -> Vec<u8> {
+    let mut at = call.end;
+    while at < text.len() && matches!(text[at], b' ' | b'\t') {
+        at += 1;
+    }
+    if text[at..].starts_with(b"\r\n") {
+        at += 2;
+    } else if text[at..].starts_with(b"\n") {
+        at += 1;
+    }
+    [&text[..call.start], &text[at..]].concat()
+}
+
 /// Append one trigger or action line to dialogue text.
 ///
 /// Beamdog's own compiled text often ends without a line break; never run the

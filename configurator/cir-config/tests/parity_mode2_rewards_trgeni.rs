@@ -41,7 +41,7 @@ fn trgeni_terminal_departure_waits_for_transfer_and_upgrades_previous_patch() {
     let original = terminal_fixture();
     let refs = BTreeMap::from([(43514, 100001)]);
     let legacy = patch_text_dialogue(&original, resource, Some(&refs), false, false, Naming::default()).unwrap();
-    assert_eq!(text_original(&legacy, resource, Naming::default()).unwrap(), Some((original.clone(), refs.clone())));
+    assert_eq!(text_original(&legacy, resource, Naming::default()).unwrap(), Some((original.clone(), Some(refs.clone()))));
     assert!(own_patch(resource, &legacy, Naming::default()).unwrap());
     let result = patch_reward(resource, &legacy, None, None, Naming::default()).unwrap();
     let previous = patch_text_dialogue(&original, resource, Some(&refs), true, false, Naming::default()).unwrap();
@@ -49,7 +49,7 @@ fn trgeni_terminal_departure_waits_for_transfer_and_upgrades_previous_patch() {
     assert_ne!(result, legacy);
     assert_eq!(result, patch_reward(resource, &original, Some(&refs), None, Naming::default()).unwrap());
     assert_eq!(patch_reward(resource, &result, None, None, Naming::default()).unwrap(), result);
-    assert_eq!(text_original(&result, resource, Naming::default()).unwrap(), Some((original.clone(), refs.clone())));
+    assert_eq!(text_original(&result, resource, Naming::default()).unwrap(), Some((original.clone(), Some(refs.clone()))));
     let branches = patch_dialogue(&original, std::slice::from_ref(&spec), &[], true, true, None).unwrap();
     check_dialogue("trgeni01", &original, &branches, None, None, Naming::default());
     check_text_graph(resource, &original, &result, &refs, Naming::default());

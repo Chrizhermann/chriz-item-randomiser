@@ -532,7 +532,7 @@ fn a_cloned_start_state_keeps_its_place_among_the_start_conditions() {
             b"Global(\"OtherModDjinn\",\"GLOBAL\",1)\r\n".to_vec(),
         ]
     );
-    assert_eq!(text_original(&result, "dlg:ppdjinn", Naming::default()).unwrap(), Some((original, refs.clone())));
+    assert_eq!(text_original(&result, "dlg:ppdjinn", Naming::default()).unwrap(), Some((original, Some(refs.clone()))));
     assert_eq!(patch_reward("dlg:ppdjinn", &result, None, None, Naming::default()).unwrap(), result);
     // Where every other start condition comes first, the gated pair is
     // appended, as earlier exports did.
@@ -1513,7 +1513,7 @@ fn tolgerias_pays_with_his_ring_and_hands_his_place_to_the_one_he_pays() {
     let result = patch_reward("dlg:tolger", &original, Some(&refs), None, Naming::default()).unwrap();
     let clones = check_text_graph("dlg:tolger", &original, &result, &refs, Naming::default());
     assert_eq!(clones.keys().copied().collect::<Vec<_>>(), [44]);
-    assert_eq!(text_original(&result, "dlg:tolger", Naming::default()).unwrap(), Some((original.clone(), refs)));
+    assert_eq!(text_original(&result, "dlg:tolger", Naming::default()).unwrap(), Some((original.clone(), Some(refs))));
     for data in [&original, &result] {
         assert!(gives_reward("dlg:tolger", data, "tolger", Naming::default()).unwrap());
         assert!(reasons("dlg:tolger", data).is_empty());
@@ -1617,6 +1617,132 @@ fn aran_route_left_out_alone_keeps_the_other_route() {
     );
 }
 
+/// `text_fixture(resource)`: a dialogue that shows each of the text route's
+/// texts, in its states and the last one in a reply of its first state,
+/// which starts it.
+fn text_fixture(resource: &str) -> Vec<u8> {
+    let mut d = Dialogue::new(&text_variant(resource), &resource[4..]).unwrap();
+    // A reply to a state the fixture does not have ends the dialogue.
+    let states = d.states.len() as u32;
+    for row in d.transitions.iter_mut() {
+        let flags = u32_at(row, 0);
+        if flags & 8 == 0 && u32_at(row, 28) >= states {
+            put_u32(row, 0, flags | 8);
+        }
+    }
+    d.render()
+}
+
+/// `text_rewrite(name, data, state)`: `data` as another mod writes it back
+/// after its own changes, as WeiDU's ADD_TRANS_ACTION and EXTEND_BOTTOM do:
+/// the same replies in new tables, without the recovery trailer; with
+/// `state`, a reply of the first state to a new state of the mod's own.
+fn text_rewrite(name: &str, data: &[u8], state: bool) -> Vec<u8> {
+    let mut d = Dialogue::new(data, name).unwrap();
+    let (first, count) = (u32_at(&d.states[0], 4) as usize, u32_at(&d.states[0], 8) as usize);
+    for at in first..first + count {
+        let (flags, action) = (u32_at(&d.transitions[at], 0), u32_at(&d.transitions[at], 16));
+        let mut text = b"SetGlobal(\"ModVar\",\"GLOBAL\",2)\r\n".to_vec();
+        if flags & 4 != 0 {
+            text.extend_from_slice(&d.actions[action as usize]);
+        }
+        d.actions.push(text);
+        let last = d.actions.len() as u32 - 1;
+        put_u32(&mut d.transitions[at], 0, flags | 4);
+        put_u32(&mut d.transitions[at], 16, last);
+    }
+    if state {
+        let rows = d.transitions[first..first + count].to_vec();
+        let transition = d.transition(None, None, "", "SetGlobal(\"ModVar\",\"GLOBAL\",1)", None).unwrap();
+        let added = d.state(9999, vec![transition]);
+        let mut new = rows;
+        new.push(d.transition(Some(added as u32), Some(777), "False()", "", None).unwrap());
+        let length = d.transitions.len() as u32;
+        put_u32(&mut d.states[0], 4, length);
+        put_u32(&mut d.states[0], 8, new.len() as u32);
+        d.transitions.extend(new);
+    }
+    d.render()
+}
+
+#[test]
+fn a_rewritten_own_text_route_patch_is_replaced_once() {
+    // Another mod wrote a text route's patched dialogue back, which drops the
+    // recovery trailer, and changed it: Apply finds the patch by its meaning,
+    // keeps the mod's changes and patches the dialogue once, as it does for
+    // Kangaxx's quest. The clones go where they end the dialogue; before the
+    // mod's own state they stay, unreachable.
+    let resources = text_dialogues();
+    let (_, allocated) =
+        prepare_reward_texts(&GameText::new(make_tlk(&["Unchanged text"])), resources.clone(), "en_us", None).unwrap();
+    for &resource in &resources {
+        let (name, refs) = (&resource[4..], &allocated[resource]);
+        let original = text_fixture(resource);
+        let patched = patch_reward(resource, &original, Some(refs), None, Naming::default()).unwrap();
+        let size = Dialogue::new(&original, name).unwrap().states.len();
+        let clones = Dialogue::new(&patched, name).unwrap().states.len() - size;
+        for state in [false, true] {
+            let modded = text_rewrite(name, &patched, state);
+            assert!(own_patch(resource, &modded, Naming::default()).unwrap(), "{resource} {state}");
+            assert!(reasons(resource, &modded).is_empty(), "{resource} {state}");
+            let recovered = text_original(&modded, resource, Naming::default()).unwrap().unwrap();
+            // The clones tell the texts where the mod left their replies.
+            if !state && common::mode2::action_text_refs(resource).is_empty() {
+                assert_eq!(recovered.1.as_ref(), Some(refs), "{resource}");
+            }
+            assert!(recovered.1.is_none() || recovered.1.as_ref() == Some(refs), "{resource} {state}");
+            let again = patch_reward(resource, &modded, Some(refs), None, Naming::default()).unwrap();
+            assert!(own_patch(resource, &again, Naming::default()).unwrap());
+            assert_eq!(patch_reward(resource, &again, None, None, Naming::default()).unwrap(), again);
+            // The mod's changes patched once, as if the mod came first; the
+            // clones left before its state aside.
+            let reference =
+                patch_reward(resource, &text_rewrite(name, &original, state), Some(refs), None, Naming::default()).unwrap();
+            let expected = logical(&reference, name).2;
+            let found = logical(&again, name).2;
+            let stale = if state { clones } else { 0 };
+            let moved = |number: usize| if number < size { number } else { number + stale };
+            let internal = |row: &(u32, u32, u32, Option<Vec<u8>>, Option<Vec<u8>>, Vec<u8>, u32)| {
+                let link = &row.5[..row.5.iter().rposition(|&byte| byte != 0).map_or(0, |last| last + 1)];
+                row.0 & 8 == 0 && link.to_ascii_lowercase() == name.as_bytes()
+            };
+            assert_eq!(found.len(), expected.len() + stale, "{resource} {state}");
+            for (index, (text, condition, rows)) in expected.iter().enumerate() {
+                let rows: Vec<_> = rows
+                    .iter()
+                    .map(|row| {
+                        let mut row = row.clone();
+                        if internal(&row) {
+                            row.6 = moved(row.6 as usize) as u32;
+                        }
+                        row
+                    })
+                    .collect();
+                assert_eq!(found[moved(index)], (*text, condition.clone(), rows), "{resource} {state} {index}");
+            }
+            for (index, (_, _, rows)) in found.iter().enumerate() {
+                if (size..size + stale).contains(&index) {
+                    continue;
+                }
+                assert!(!rows.iter().any(|row| row.0 & 8 == 0 && (size..size + stale).contains(&(row.6 as usize))));
+            }
+            // The first state's replies keep the mod's action once.
+            for row in &found[0].2 {
+                if row.1 != 777 {
+                    assert_eq!(count(row.4.as_deref().unwrap(), b"SetGlobal(\"ModVar\",\"GLOBAL\",2)"), 1);
+                }
+            }
+        }
+    }
+    // A trailer that does not give the patch is still no copy of it.
+    let resource = resources[0];
+    let patched = patch_reward(resource, &text_fixture(resource), Some(&allocated[resource]), None, Naming::default()).unwrap();
+    let mut flipped = patched.clone();
+    let at = flipped.len() - 20;
+    flipped[at] ^= 1;
+    assert_profile(own_patch(resource, &flipped, Naming::default()).unwrap_err(), "carries a changed copy");
+}
+
 #[test]
 fn text_variants_preserve_original_routes_replies_and_verified_recovery() {
     let resources = text_dialogues();
@@ -1638,14 +1764,14 @@ fn text_variants_preserve_original_routes_replies_and_verified_recovery() {
         let refs = &allocated[resource];
         let result = patch_reward(resource, &original, Some(refs), None, Naming::default()).unwrap();
         check_text_graph(resource, &original, &result, refs, Naming::default());
-        assert_eq!(text_original(&result, resource, Naming::default()).unwrap(), Some((original.clone(), refs.clone())));
+        assert_eq!(text_original(&result, resource, Naming::default()).unwrap(), Some((original.clone(), Some(refs.clone()))));
         assert!(!own_patch(resource, &original, Naming::default()).unwrap());
         assert!(own_patch(resource, &result, Naming::default()).unwrap());
         assert!(reasons(resource, &result).is_empty());
         assert_eq!(patch_reward(resource, &result, None, None, Naming::default()).unwrap(), result);
         let moved: BTreeMap<i64, i64> = refs.iter().map(|(old, new)| (*old, new + 1000)).collect();
         let revised = patch_reward(resource, &result, Some(&moved), None, Naming::default()).unwrap();
-        assert_eq!(text_original(&revised, resource, Naming::default()).unwrap(), Some((original.clone(), moved.clone())));
+        assert_eq!(text_original(&revised, resource, Naming::default()).unwrap(), Some((original.clone(), Some(moved.clone()))));
         check_text_graph(resource, &original, &revised, &moved, Naming::default());
         // A changed reply or recovery record is not our patch any more.
         let mut flipped = result.clone();
@@ -2140,7 +2266,7 @@ fn reviewed_eet_resources_when_available_patch_exactly_and_reexport() {
         assert!(own_patch(resource, &result, eet).unwrap());
         if kind == "dlg" && text_refs(resource).is_some() {
             let refs = &allocated[*resource];
-            assert_eq!(text_original(&result, resource, eet).unwrap(), Some((original.clone(), refs.clone())));
+            assert_eq!(text_original(&result, resource, eet).unwrap(), Some((original.clone(), Some(refs.clone()))));
             let clones = check_text_graph(resource, &original, &result, refs, eet);
             let cloned: Vec<usize> = clones.keys().copied().collect();
             if ["trgeni01", "amcler01", "jugjer01", "udlesa", "aldeth", "tolger"].contains(&name) {

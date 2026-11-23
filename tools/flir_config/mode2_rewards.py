@@ -22,7 +22,9 @@ handlers and DDWELL special case.
 Own patches are recognised too, so an exported revision re-exports byte for
 byte: text routes and container dialogues carry a recovery trailer, scripts
 are reconstructed exactly, and the other dialogues are checked by removing the
-patch and applying it again.
+patch and applying it again. Where another mod wrote a text route's patched
+dialogue back since, which drops the trailer, the patch is found by its
+meaning and taken apart, keeping that mod's changes (_stripped_text_route).
 
 The routes are registered as each campaign's own game names its resources
 (BG:EE's names for BG1's routes). EET renames BG1's areas and the BG1 items
@@ -44,8 +46,8 @@ from .profiles import ProfileError
 from .quest_options import _Dialogue
 from .quest_rewards import _global_action, _global_guard
 from .game_text import GameText, GameTextError
-from .script_text import (argument, block_actions, block_parts, calls, integer_argument, joined,
-                          named, naming, response_spans, script_blocks, string_argument)
+from .script_text import (argument, block_actions, block_parts, calls, flag_tests, integer_argument, joined,
+                          named, naming, response_spans, script_blocks, string_argument, without_call)
 
 ADAPTER_ID = "mode2-reward-v1"
 
@@ -1083,12 +1085,18 @@ def _changed_patch(resource: str) -> ProfileError:
 
 
 def _text_original(data: bytes, resource: str, *, game=None,
-                   names=None) -> tuple[bytes, dict[int, int]] | None:
-    """The original and text refs of a text route this adapter patched; None if unpatched."""
+                   names=None) -> tuple[bytes, dict[int, int] | None] | None:
+    """The original and text refs of a text route this adapter patched; None if unpatched.
+
+    The recovery trailer gives them; where another mod wrote the patched
+    dialogue back since, without the trailer, the patch is found by its
+    meaning (_stripped_text_route).
+    """
     specs = resource_specs(resource, game=game, names=names)
     if len(data) < 12 or data[-12:-4] != _TEXT_TRAILER:
-        if _carries_patch(_read_dialogue(data, resource), specs):
-            raise _changed_patch(resource)
+        dialogue = _read_dialogue(data, resource)
+        if _carries_patch(dialogue, specs):
+            return _stripped_text_route(dialogue, resource, specs, game)
         return None
     length = struct.unpack_from("<I", data, len(data) - 4)[0]
     if length != 60 + len(TEXT_REFS[resource]) * 8 or length > len(data) - 12:
@@ -1114,6 +1122,185 @@ def _text_original(data: bytes, resource: str, *, game=None,
     except ProfileError:
         pass
     raise _changed_patch(resource)
+
+
+def _redirect(dlg: _Dialogue, first: bytes, second: bytes, flag: str, label: str):
+    """A reply that leads on to a changed text state, which the text route made
+    two (_patch_text_dialogue): <first> tests the flag clear and leads to the
+    state, <second> is the same reply testing it set and leads to its clone.
+    The original reply and (state, clone), or None for any other two replies."""
+    a = struct.unpack("<5I8sI", first)
+    b = struct.unpack("<5I8sI", second)
+    if (a[0] != b[0] or not a[0] & 2 or a[0] & 8 or a[1:3] != b[1:3] or a[5] != b[5] or
+            a[5].rstrip(b"\0").lower() != dlg.name.lower() or a[6] == b[6] or
+            (a[0] & 4 and _string(dlg.actions, a[4], label) != _string(dlg.actions, b[4], label))):
+        return None
+    texts = [_string(dlg.triggers, row[3], label) for row in (a, b)]
+    tests = [flag_tests(text, flag) for text in texts]
+    if not tests[0] or not tests[1] or tests[0][-1][1] or not tests[1][-1][1]:
+        return None
+    rest = without_call(texts[0], tests[0][-1][0])
+    if rest != without_call(texts[1], tests[1][-1][0]):
+        return None
+    row = bytearray(first)
+    if rest.strip(b" \t\r\n"):
+        dlg.triggers.append(rest)
+        struct.pack_into("<I", row, 12, len(dlg.triggers) - 1)
+    else:
+        struct.pack_into("<I", row, 0, a[0] & ~2)
+        struct.pack_into("<I", row, 12, 0)
+    return row, (a[6], b[6])
+
+
+def _shown_keys(dlg: _Dialogue, state: bytes, keys: set[int], label: str) -> set[int]:
+    """The texts of <keys> a state shows: its own and its replies' (_patch_text_dialogue)."""
+    first, count = _outgoing(dlg, state, label)
+    texts = {struct.unpack_from("<I", row, offset)[0] for row in dlg.transitions[first:first + count]
+             for bit, offset in _TEXT_FIELDS if struct.unpack_from("<I", row)[0] & bit}
+    return (texts | {struct.unpack_from("<I", state)[0]}) & keys
+
+
+def _all_clones(dlg: _Dialogue, known: dict[int, int], keys: set[int], label: str) -> dict[int, int]:
+    """Every clone of a text route's patch: the patch appends one for each
+    state that shows a text the route changes, in the states' order
+    (_patch_text_dialogue), so the clones that replies and start states lead
+    to (<known>) tell where they begin. <known> where they do not agree."""
+    shows = [index for index, state in enumerate(dlg.states) if _shown_keys(dlg, state, keys, label)]
+    if any(state not in shows for state in known):
+        return known
+    begins = {clone - shows.index(state) for state, clone in known.items()}
+    if len(begins) != 1:
+        return known
+    tail = begins.pop()
+    found = {state: tail + number for number, state in enumerate(state for state in shows if state < tail)}
+    if tail + len(found) > len(dlg.states) or any(found.get(state) != clone for state, clone in known.items()):
+        return known
+    for state, clone in found.items():
+        text, copy = (struct.unpack_from("<I", dlg.states[index])[0] for index in (state, clone))
+        # A clone is no start state (_stripped_text_route took its condition)
+        # and shows its state's text where the route does not change it.
+        if struct.unpack_from("<I", dlg.states[clone], 12)[0] != 0xFFFFFFFF or (text not in keys and copy != text):
+            return known
+    return found
+
+
+def _text_refs_of(dlg: _Dialogue, clones: dict[int, int], keys: set[int], label: str) -> dict[int, int] | None:
+    """The text refs a text route's clones show in place of their states'
+    texts; None where they do not tell them alike. The replies of a state
+    another mod added to or took from since tell nothing."""
+    refs = {}
+
+    def put(old, new):
+        return refs.setdefault(old, new) == new if old in keys else old == new
+
+    for state, clone in clones.items():
+        if not put(struct.unpack_from("<I", dlg.states[state])[0], struct.unpack_from("<I", dlg.states[clone])[0]):
+            return None
+        first, count = _outgoing(dlg, dlg.states[state], label)
+        twin, twins = _outgoing(dlg, dlg.states[clone], label)
+        if count != twins:
+            continue
+        for row, copy in zip(dlg.transitions[first:first + count], dlg.transitions[twin:twin + count]):
+            for bit, offset in _TEXT_FIELDS:
+                if struct.unpack_from("<I", row)[0] & bit and not put(struct.unpack_from("<I", row, offset)[0],
+                                                                      struct.unpack_from("<I", copy, offset)[0]):
+                    return None
+    return refs
+
+
+def _stripped_text_route(dlg: _Dialogue, resource: str, specs: tuple[dict, ...],
+                         game: str | None) -> tuple[bytes, dict[int, int] | None]:
+    """A text route's own patch whose recovery trailer another mod dropped, as
+    it writes a dialogue back (EXTEND_BOTTOM, ADD_TRANS_ACTION, ...): the
+    dialogue under it, found by its meaning, and its text refs where the
+    clones still tell them (else None; the export allocates them anyway).
+
+    Each pair of replies that leads to a changed text state and to its clone
+    becomes the original reply again; each start state and its clone lose the
+    flag's test, and the clone its condition. The clones, then unreachable,
+    go where they end the dialogue; before a state another mod added they
+    stay. The grants are taken apart as in a dialogue without a trailer
+    (_unpatched_dialogue). The other mod's changes stay as it made them.
+    """
+    label, flag = _label(resource), specs[0]["selected_global"]
+    clones: dict[int, int] = {}
+
+    def clone_of(state: int, clone: int) -> None:
+        if clones.setdefault(state, clone) != clone or list(clones.values()).count(clone) > 1:
+            raise _changed_patch(resource)
+
+    for state in dlg.states:
+        first, count = _outgoing(dlg, state, label)
+        rows, kept, at = dlg.transitions[first:first + count], [], 0
+        while at < len(rows):
+            pair = _redirect(dlg, rows[at], rows[at + 1], flag, label) if at + 1 < len(rows) else None
+            if pair is None:
+                kept.append(rows[at])
+                at += 1
+                continue
+            kept.append(pair[0])
+            clone_of(*pair[1])
+            at += 2
+        if len(kept) != count:
+            struct.pack_into("<II", state, 4, len(dlg.transitions), len(kept))
+            dlg.transitions.extend(kept)
+    # Start states: a changed one tests the flag clear, its clone the same
+    # condition with the flag set (_gate_start_states).
+    gated = {}
+    for index, state in enumerate(dlg.states):
+        entry = struct.unpack_from("<I", state, 12)[0]
+        if entry == 0xFFFFFFFF:
+            continue
+        text = _string(dlg.state_triggers, entry, label)
+        tests = flag_tests(text, flag)
+        if tests:
+            gated[index] = (entry, without_call(text, tests[-1][0]), tests[-1][1])
+    for index, (entry, rest, selected) in sorted(gated.items(), key=lambda item: item[1][0]):
+        if selected:
+            continue
+        twins = [other for other, (place, text, chosen) in gated.items() if chosen and text == rest]
+        twins.sort(key=lambda other: (gated[other][0] != entry + 1, gated[other][0]))
+        if not twins:
+            raise _changed_patch(resource)
+        clone_of(index, twins[0])
+        dlg.state_triggers[entry] = rest
+        struct.pack_into("<I", dlg.states[twins[0]], 12, 0xFFFFFFFF)
+        del gated[twins[0]]
+    # A test of the flag set that no changed start state pairs with is no
+    # copy of the patch.
+    if any(selected for _, _, selected in gated.values()):
+        raise _changed_patch(resource)
+    keys = set(text_refs(resource, game))
+    clones = _all_clones(dlg, clones, keys, label)
+    refs = _text_refs_of(dlg, clones, keys, label) if clones else None
+    if refs is not None and not _valid_refs(refs, resource, game):
+        refs = None
+    # The clones go where nothing else follows them and no reply leads there.
+    if clones:
+        tail = min(clones.values())
+        name = dlg.name.lower()
+        leads = False
+        for state in dlg.states[:tail]:
+            first, count = _outgoing(dlg, state, label)
+            for row in dlg.transitions[first:first + count]:
+                if (not struct.unpack_from("<I", row)[0] & 8 and
+                        bytes(row[20:28]).rstrip(b"\0").lower() == name and
+                        struct.unpack_from("<I", row, 28)[0] >= tail):
+                    leads = True
+        if set(clones.values()) == set(range(tail, len(dlg.states))) and not leads:
+            del dlg.states[tail:]
+    try:
+        original = _unpatched_dialogue(dlg, specs, resource)
+        # What is left of the patch where another mod changed it so that it
+        # is no copy any more: patching it again would patch twice.
+        markers = _markers(specs)
+        for _, entry, rows in _logical(original, resource)[2]:
+            if any(marker in text for text in (entry, *(text for row in rows for text in row[3:5]))
+                   if text for marker in markers):
+                raise _changed_patch(resource)
+    except ProfileError:
+        raise _changed_patch(resource) from None
+    return original, refs
 
 
 def _guard_calls(text: bytes, routes: dict[bytes, dict]) -> list[tuple[object, dict, bool]] | None:
@@ -1654,7 +1841,9 @@ def _resource_key(resource: str) -> str:
 
 def own_patch(resource: str, data: bytes, *, game: str | None = None, names: EetNames | None = None) -> bool:
     """Whether the bytes are this adapter's own patch, verified exactly; also
-    an earlier version's, which patch_reward makes again from the original.
+    an earlier version's, which patch_reward makes again from the original,
+    and a text route's patch that another mod wrote back without its
+    recovery trailer, found by its meaning (_stripped_text_route).
 
     False for an unpatched resource; raises for a changed copy of our patch.
     """

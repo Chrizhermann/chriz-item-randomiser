@@ -580,8 +580,10 @@ fn call(name: &str, args: &Args) -> Result<Value> {
             bytes_value(&mode2_rewards::patch_script(&args.bytes("data"), &args.dict("spec"), args.optional_int("text_ref"))?)
         }
         "mode2_rewards._text_original" => {
-            mode2_rewards::text_original(&args.bytes("data"), &args.str("resource"), args.named().naming())?
-                .map_or(Value::Null, |(original, refs)| Value::List(vec![bytes_value(&original), int_keys(&refs)]))
+            mode2_rewards::text_original(&args.bytes("data"), &args.str("resource"), args.named().naming())?.map_or(
+                Value::Null,
+                |(original, refs)| Value::List(vec![bytes_value(&original), refs.map_or(Value::Null, |refs| int_keys(&refs))]),
+            )
         }
         "mode2_rewards._script_original" => {
             let specs: Vec<Dict> =
@@ -700,6 +702,9 @@ fn call(name: &str, args: &Args) -> Result<Value> {
             Value::Dict(container_rewards::route_reasons(&args.str("resource"), &args.bytes("data"))?)
         }
         "container_rewards._recover" => recovered(container_rewards::recover(&args.str("resource"), &args.bytes("data"))?),
+        "container_rewards._unpatched_condition" => {
+            container_rewards::unpatched_condition(&args.bytes("text"), &args.str("flag")).map_or(Value::Null, |text| bytes_value(&text))
+        }
         "container_rewards.prepare_container_texts" => {
             let (text, refs) = container_rewards::prepare_container_texts(
                 &args.game_text("text"),

@@ -178,13 +178,89 @@ class ContainerRewardTests(unittest.TestCase):
             changed = result.replace(_global_guard(flag, False, newline), _global_guard(flag, True, newline), 1)
         else:
             changed = result.replace(b"FLPR_C", b"FLPR_Z", 1)
-        for tampered in (changed, result + b"tamper"):
+        tampered_copies = [changed]
+        if resource.startswith("dlg:"):
+            # Bytes after the end drop the recovery trailer, as another mod's
+            # rewrite does: the patch is found by its meaning and made once.
+            self.check_rewritten(resource, result + b"tamper", result, ref)
+        else:
+            tampered_copies.append(result + b"tamper")
+        for tampered in tampered_copies:
             with self.assertRaisesRegex(ProfileError, "carries a changed copy of the container route's own patch"):
                 rewards.patch_container_resource(resource, tampered)
             reasons = rewards.route_reasons(resource, tampered)
             self.assertEqual(set(reasons), targets)
             self.assertTrue(all("changed copy" in reason for reason in reasons.values()))
         return result
+
+    def check_rewritten(self, resource, data, expected, ref=100001):
+        """<data> carries our dialogue patch without the recovery trailer: it
+        counts as our own, every route can be prepared, and Apply patches it
+        once, into the tables of <expected>."""
+        flag = rewards.TARGETS[rewards.RESOURCE_TARGETS[resource][0]]["activation_global"].encode()
+        self.assertTrue(rewards.own_patch(resource, data))
+        self.assertEqual(rewards.route_reasons(resource, data), {})
+        original, golem, own = rewards._recover(resource, data)
+        self.assertEqual((golem, own), (None, True))
+        recovered = _Dialogue(original, resource[4:])
+        self.assertFalse(any(flag in text for text in recovered.state_triggers + recovered.triggers))
+        again = rewards.patch_container_resource(resource, data, refs={38758: ref})
+        self.assertEqual(rewards.patch_container_resource(resource, again), again)
+        self.assertEqual(rewards._recover(resource, again), (original, None, True))
+        after, wanted = _Dialogue(again, resource[4:]), _Dialogue(expected, resource[4:])
+        for table in ("states", "transitions", "state_triggers", "triggers", "actions"):
+            self.assertEqual(getattr(after, table), getattr(wanted, table), table)
+        return again
+
+    @staticmethod
+    def mod_rewrite(resource, data):
+        """<data> as another mod writes it back after its own changes, as
+        WeiDU's ADD_STATE_TRIGGER, ADD_TRANS_ACTION and EXTEND_BOTTOM do: the
+        same content in new tables, without the recovery trailer."""
+        dialogue = _Dialogue(data, resource[4:])
+        site = FIXTURE_SITES[resource][1][0]
+        dialogue.state_triggers[site] += b'Global("ModGate","GLOBAL",0)\r\n'
+        first = struct.unpack_from("<I", dialogue.states[site], 4)[0]
+        row = dialogue.transitions[first]
+        flags, action_id = struct.unpack_from("<I", row)[0], struct.unpack_from("<I", row, 16)[0]
+        dialogue.actions.append(b'SetGlobal("ModVar","GLOBAL",2)\r\n' + (dialogue.actions[action_id] if flags & 4 else b""))
+        struct.pack_into("<I", row, 0, flags | 4)
+        struct.pack_into("<I", row, 16, len(dialogue.actions) - 1)
+        dialogue.state_triggers.append(b'Global("ModGate","GLOBAL",1)\r\n')
+        state = dialogue.state(4321, [dialogue.transition(None, action='SetGlobal("ModVar","GLOBAL",3)')])
+        struct.pack_into("<I", dialogue.states[state], 12, len(dialogue.state_triggers) - 1)
+        return dialogue.render()
+
+    def test_a_rewritten_own_dialogue_patch_is_replaced_once(self):
+        """Another mod wrote a patched dialogue back with changes of its own,
+        which drops the recovery trailer: Apply finds the patch by its meaning,
+        keeps the mod's changes and patches each condition once, as it does for
+        Kangaxx's quest (test_quest_options)."""
+        for resource in ("dlg:samia", "dlg:safanj"):
+            with self.subTest(resource=resource):
+                flag = rewards.TARGETS[rewards.RESOURCE_TARGETS[resource][0]]["activation_global"]
+                original = dialogue_fixture(resource)
+                modded = self.mod_rewrite(resource, self.patched(resource, original))
+                expected = rewards.patch_container_resource(resource, self.mod_rewrite(resource, original),
+                                                            refs={38758: 100001})
+                again = self.check_rewritten(resource, modded, expected)
+                self.check_dialogue(resource, self.mod_rewrite(resource, original), again)
+                after = _Dialogue(again, resource[4:])
+                for index in FIXTURE_SITES[resource][1]:
+                    self.assertEqual(after.state_triggers[index].count(f'!Global("{flag}","GLOBAL",1)'.encode()), 1)
+                    self.assertEqual(after.state_triggers[index].count(f'Global("{flag}","GLOBAL",1)'.encode()), 2)
+                site = FIXTURE_SITES[resource][1][0]
+                self.assertTrue(after.state_triggers[site].endswith(b'Global("ModGate","GLOBAL",0)\r\n'))
+                self.assertEqual(after.state_triggers[-1], b'Global("ModGate","GLOBAL",1)\r\n')
+                # A condition whose groups another mod changed past recognising
+                # leaves the route out; it is never patched twice.
+                changed = _Dialogue(modded, resource[4:])
+                changed.state_triggers[site] = changed.state_triggers[site].replace(b"OR(", b"OR(9", 1)
+                changed = changed.render()
+                with self.assertRaisesRegex(ProfileError, "carries a changed copy of the container route's own patch"):
+                    rewards.patch_container_resource(resource, changed)
+                self.assertTrue(all("changed copy" in reason
+                                    for reason in rewards.route_reasons(resource, changed).values()))
 
     def check_script(self, resource, original, result, sites=None, ref=100001):
         count, fixture_sites = FIXTURE_SITES[resource]

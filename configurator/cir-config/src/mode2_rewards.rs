@@ -26,7 +26,10 @@
 //! Own patches are recognised too, so an exported revision re-exports byte
 //! for byte: text routes and container dialogues carry a recovery trailer,
 //! scripts are reconstructed exactly, and the other dialogues are checked by
-//! removing the patch and applying it again.
+//! removing the patch and applying it again. Where another mod wrote a text
+//! route's patched dialogue back since, which drops the trailer, the patch
+//! is found by its meaning and taken apart, keeping that mod's changes
+//! ([`stripped_text_route`]).
 //!
 //! The routes are registered as each campaign's own game names its resources
 //! (BG:EE's names for BG1's routes). EET renames BG1's areas and the BG1 items
@@ -43,8 +46,8 @@ use crate::quest_options::{pad, Dialogue};
 use crate::translations::Line;
 use crate::quest_rewards::{global_action, global_guard};
 use crate::script_text::{
-    argument, block_actions, block_parts, calls, calls_in, integer_argument, joined, named, naming, response_spans,
-    script_blocks, string_argument, Action, Call, Script,
+    argument, block_actions, block_parts, calls, calls_in, flag_tests, integer_argument, joined, named, naming,
+    response_spans, script_blocks, string_argument, without_call, Action, Call, Script,
 };
 use crate::{dict, list};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1925,16 +1928,22 @@ pub(crate) fn changed_patch(resource: &str) -> Error {
     profile(format!("{} carries a changed copy of the reward route's own patch", label(resource)))
 }
 
-/// A text route's original bytes and the text refs its patch used.
-pub type TextOriginal = (Vec<u8>, BTreeMap<i64, i64>);
+/// A text route's original bytes and the text refs its patch used, where
+/// it tells them.
+pub type TextOriginal = (Vec<u8>, Option<BTreeMap<i64, i64>>);
 
 /// The original and text refs of a text route this adapter patched
 /// (`_text_original`); None if unpatched.
+///
+/// The recovery trailer gives them; where another mod wrote the patched
+/// dialogue back since, without the trailer, the patch is found by its
+/// meaning ([`stripped_text_route`]).
 pub fn text_original(data: &[u8], resource: &str, naming: Naming<'_>) -> Result<Option<TextOriginal>> {
     let specs = resource_specs(resource, naming)?;
     if data.len() < 12 || &data[data.len() - 12..data.len() - 4] != TEXT_TRAILER {
-        if carries_patch(&read_dialogue(data, resource)?, &specs)? {
-            return Err(changed_patch(resource));
+        let dialogue = read_dialogue(data, resource)?;
+        if carries_patch(&dialogue, &specs)? {
+            return Ok(Some(stripped_text_route(dialogue, resource, &specs, naming.game)?));
         }
         return Ok(None);
     }
@@ -1965,13 +1974,295 @@ pub fn text_original(data: &[u8], resource: &str, naming: Naming<'_>) -> Result<
     }
     for (defer_departure, numeric_target) in variants {
         match patch_text_dialogue(&original, resource, Some(&refs), defer_departure, numeric_target, naming) {
-            Ok(patched) if patched == data => return Ok(Some((original, refs))),
+            Ok(patched) if patched == data => return Ok(Some((original, Some(refs)))),
             Ok(_) => {}
             Err(error) if error.kind == ErrorKind::Profile => break,
             Err(error) => return Err(error),
         }
     }
     Err(changed_patch(resource))
+}
+
+/// A reply that leads on to a changed text state, which the text route made
+/// two ([`patch_text_dialogue`], `_redirect`): `first` tests the flag clear
+/// and leads to the state, `second` is the same reply testing it set and
+/// leads to its clone. The original reply and (state, clone), or `None` for
+/// any other two replies.
+fn redirect(
+    dlg: &mut Dialogue,
+    first: &[u8],
+    second: &[u8],
+    flag: &str,
+    label: &str,
+) -> Result<Option<(Vec<u8>, (usize, usize))>> {
+    let flags = u32_le(first, 0);
+    if flags != u32_le(second, 0)
+        || flags & 2 == 0
+        || flags & 8 != 0
+        || first[4..12] != second[4..12]
+        || first[20..28] != second[20..28]
+        || link_name(first).to_ascii_lowercase() != dlg.name.to_ascii_lowercase()
+        || u32_le(first, 28) == u32_le(second, 28)
+        || (flags & 4 != 0
+            && string(&dlg.actions, u32_le(first, 16), label)? != string(&dlg.actions, u32_le(second, 16), label)?)
+    {
+        return Ok(None);
+    }
+    let texts = [string(&dlg.triggers, u32_le(first, 12), label)?, string(&dlg.triggers, u32_le(second, 12), label)?];
+    let (Some(cleared), Some(set)) = (flag_tests(&texts[0], flag), flag_tests(&texts[1], flag)) else {
+        return Ok(None);
+    };
+    let (Some(cleared), Some(set)) = (cleared.last(), set.last()) else { return Ok(None) };
+    if cleared.1 || !set.1 {
+        return Ok(None);
+    }
+    let rest = without_call(&texts[0], &cleared.0);
+    if rest != without_call(&texts[1], &set.0) {
+        return Ok(None);
+    }
+    let mut row = first.to_vec();
+    if rest.iter().any(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) {
+        dlg.triggers.push(rest);
+        put_u32(&mut row, 12, dlg.triggers.len() as u32 - 1);
+    } else {
+        put_u32(&mut row, 0, flags & !2);
+        put_u32(&mut row, 12, 0);
+    }
+    Ok(Some((row, (u32_le(first, 28) as usize, u32_le(second, 28) as usize))))
+}
+
+/// The texts of `keys` a state shows: its own and its replies'
+/// ([`patch_text_dialogue`], `_shown_keys`).
+fn shown_keys(dlg: &Dialogue, state: &[u8], keys: &BTreeSet<i64>, label: &str) -> Result<BTreeSet<i64>> {
+    let (first, count) = outgoing(dlg, state, label)?;
+    let mut texts: BTreeSet<i64> = dlg.transitions[first..first + count]
+        .iter()
+        .flat_map(|row| {
+            TEXT_FIELDS.iter().filter(move |(bit, _)| u32_le(row, 0) & bit != 0).map(move |&(_, offset)| u32_le(row, offset) as i64)
+        })
+        .collect();
+    texts.insert(u32_le(state, 0) as i64);
+    texts.retain(|text| keys.contains(text));
+    Ok(texts)
+}
+
+/// Every clone of a text route's patch (`_all_clones`): the patch appends one
+/// for each state that shows a text the route changes, in the states' order
+/// ([`patch_text_dialogue`]), so the clones that replies and start states
+/// lead to (`known`) tell where they begin. `known` where they do not agree.
+fn all_clones(
+    dlg: &Dialogue,
+    known: BTreeMap<usize, usize>,
+    keys: &BTreeSet<i64>,
+    label: &str,
+) -> Result<BTreeMap<usize, usize>> {
+    let mut shows = Vec::new();
+    for (index, state) in dlg.states.iter().enumerate() {
+        if !shown_keys(dlg, state, keys, label)?.is_empty() {
+            shows.push(index);
+        }
+    }
+    let Some(positions) = known.keys().map(|state| shows.iter().position(|shown| shown == state)).collect::<Option<Vec<_>>>()
+    else {
+        return Ok(known);
+    };
+    let begins: BTreeSet<i64> =
+        known.values().zip(positions).map(|(&clone, position)| clone as i64 - position as i64).collect();
+    if begins.len() != 1 {
+        return Ok(known);
+    }
+    let tail = *begins.iter().next().expect("one begin");
+    let found: BTreeMap<usize, usize> = shows
+        .iter()
+        .filter(|&&state| (state as i64) < tail)
+        .enumerate()
+        .map(|(number, &state)| (state, (tail + number as i64) as usize))
+        .collect();
+    if tail + found.len() as i64 > dlg.states.len() as i64
+        || known.iter().any(|(state, clone)| found.get(state) != Some(clone))
+    {
+        return Ok(known);
+    }
+    for (&state, &clone) in &found {
+        let (text, copy) = (u32_le(&dlg.states[state], 0), u32_le(&dlg.states[clone], 0));
+        // A clone is no start state (stripped_text_route took its condition)
+        // and shows its state's text where the route does not change it.
+        if u32_le(&dlg.states[clone], 12) != 0xFFFF_FFFF || (!keys.contains(&(text as i64)) && copy != text) {
+            return Ok(known);
+        }
+    }
+    Ok(found)
+}
+
+/// The text refs a text route's clones show in place of their states' texts
+/// (`_text_refs_of`); `None` where they do not tell them alike. The replies
+/// of a state another mod added to or took from since tell nothing.
+fn text_refs_of(
+    dlg: &Dialogue,
+    clones: &BTreeMap<usize, usize>,
+    keys: &BTreeSet<i64>,
+    label: &str,
+) -> Result<Option<BTreeMap<i64, i64>>> {
+    let mut refs = BTreeMap::new();
+    let mut put = |old: u32, new: u32| {
+        if keys.contains(&(old as i64)) {
+            *refs.entry(old as i64).or_insert(new as i64) == new as i64
+        } else {
+            old == new
+        }
+    };
+    for (&state, &clone) in clones {
+        if !put(u32_le(&dlg.states[state], 0), u32_le(&dlg.states[clone], 0)) {
+            return Ok(None);
+        }
+        let (first, count) = outgoing(dlg, &dlg.states[state], label)?;
+        let (twin, twins) = outgoing(dlg, &dlg.states[clone], label)?;
+        if count != twins {
+            continue;
+        }
+        for (row, copy) in dlg.transitions[first..first + count].iter().zip(&dlg.transitions[twin..twin + count]) {
+            for &(bit, offset) in &TEXT_FIELDS {
+                if u32_le(row, 0) & bit != 0 && !put(u32_le(row, offset), u32_le(copy, offset)) {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    Ok(Some(refs))
+}
+
+/// Note a state and its clone (`clone_of`): a state with two clones, or a
+/// clone of two states, is no copy of the patch.
+fn clone_of(clones: &mut BTreeMap<usize, usize>, state: usize, clone: usize, resource: &str) -> Result<()> {
+    let existing = *clones.entry(state).or_insert(clone);
+    if existing != clone || clones.values().filter(|&&other| other == clone).count() > 1 {
+        return Err(changed_patch(resource));
+    }
+    Ok(())
+}
+
+/// A text route's own patch whose recovery trailer another mod dropped, as
+/// it writes a dialogue back (EXTEND_BOTTOM, ADD_TRANS_ACTION, ...;
+/// `_stripped_text_route`): the dialogue under it, found by its meaning,
+/// and its text refs where the clones still tell them (else `None`; the
+/// export allocates them anyway).
+///
+/// Each pair of replies that leads to a changed text state and to its clone
+/// becomes the original reply again; each start state and its clone lose
+/// the flag's test, and the clone its condition. The clones, then
+/// unreachable, go where they end the dialogue; before a state another mod
+/// added they stay. The grants are taken apart as in a dialogue without a
+/// trailer ([`unpatched_dialogue`]). The other mod's changes stay as it made
+/// them.
+fn stripped_text_route(
+    mut dlg: Dialogue,
+    resource: &str,
+    specs: &[Dict],
+    game: Option<&str>,
+) -> Result<(Vec<u8>, Option<BTreeMap<i64, i64>>)> {
+    let (label, flag) = (label(resource), text(&specs[0], "selected_global")?);
+    let mut clones: BTreeMap<usize, usize> = BTreeMap::new();
+    for index in 0..dlg.states.len() {
+        let (first, count) = outgoing(&dlg, &dlg.states[index], &label)?;
+        let rows = dlg.transitions[first..first + count].to_vec();
+        let (mut kept, mut at) = (Vec::new(), 0);
+        while at < rows.len() {
+            let pair = if at + 1 < rows.len() { redirect(&mut dlg, &rows[at], &rows[at + 1], &flag, &label)? } else { None };
+            let Some((row, (state, clone))) = pair else {
+                kept.push(rows[at].clone());
+                at += 1;
+                continue;
+            };
+            kept.push(row);
+            clone_of(&mut clones, state, clone, resource)?;
+            at += 2;
+        }
+        if kept.len() != count {
+            let length = dlg.transitions.len() as u32;
+            put_u32(&mut dlg.states[index], 4, length);
+            put_u32(&mut dlg.states[index], 8, kept.len() as u32);
+            dlg.transitions.extend(kept);
+        }
+    }
+    // Start states: a changed one tests the flag clear, its clone the same
+    // condition with the flag set (gate_start_states).
+    let mut gated: BTreeMap<usize, (u32, Vec<u8>, bool)> = BTreeMap::new();
+    for index in 0..dlg.states.len() {
+        let entry = u32_le(&dlg.states[index], 12);
+        if entry == 0xFFFF_FFFF {
+            continue;
+        }
+        let condition = string(&dlg.state_triggers, entry, &label)?;
+        if let Some((call, selected)) = flag_tests(&condition, &flag).and_then(|tests| tests.last().cloned()) {
+            gated.insert(index, (entry, without_call(&condition, &call), selected));
+        }
+    }
+    let mut order: Vec<(usize, (u32, Vec<u8>, bool))> = gated.iter().map(|(&index, value)| (index, value.clone())).collect();
+    order.sort_by_key(|(_, (entry, _, _))| *entry);
+    for (index, (entry, rest, selected)) in order {
+        if selected {
+            continue;
+        }
+        let mut twins: Vec<usize> =
+            gated.iter().filter(|(_, (_, text, chosen))| *chosen && *text == rest).map(|(&other, _)| other).collect();
+        twins.sort_by_key(|other| (gated[other].0 as i64 != entry as i64 + 1, gated[other].0));
+        let Some(&twin) = twins.first() else { return Err(changed_patch(resource)) };
+        clone_of(&mut clones, index, twin, resource)?;
+        dlg.state_triggers[entry as usize] = rest;
+        put_u32(&mut dlg.states[twin], 12, 0xFFFF_FFFF);
+        gated.remove(&twin);
+    }
+    // A test of the flag set that no changed start state pairs with is no
+    // copy of the patch.
+    if gated.values().any(|(_, _, selected)| *selected) {
+        return Err(changed_patch(resource));
+    }
+    let keys: BTreeSet<i64> = game_text_refs(resource, game)?.into_iter().map(|(old, _)| old).collect();
+    let clones = all_clones(&dlg, clones, &keys, &label)?;
+    let mut refs = if clones.is_empty() { None } else { text_refs_of(&dlg, &clones, &keys, &label)? };
+    if refs.is_some() && !valid_refs(refs.as_ref(), resource, game)? {
+        refs = None;
+    }
+    // The clones go where nothing else follows them and no reply leads there.
+    if let Some(&tail) = clones.values().min() {
+        let name = dlg.name.to_ascii_lowercase();
+        let mut leads = false;
+        for state in &dlg.states[..tail] {
+            let (first, count) = outgoing(&dlg, state, &label)?;
+            for row in &dlg.transitions[first..first + count] {
+                if u32_le(row, 0) & 8 == 0
+                    && link_name(row).to_ascii_lowercase() == name
+                    && u32_le(row, 28) as usize >= tail
+                {
+                    leads = true;
+                }
+            }
+        }
+        let ends: BTreeSet<usize> = clones.values().copied().collect();
+        if ends == (tail..dlg.states.len()).collect::<BTreeSet<usize>>() && !leads {
+            dlg.states.truncate(tail);
+        }
+    }
+    let unpatched = || -> Result<Vec<u8>> {
+        let original = unpatched_dialogue(dlg, specs, resource)?;
+        // What is left of the patch where another mod changed it so that it
+        // is no copy any more: patching it again would patch twice.
+        let markers = markers(specs)?;
+        for (_, entry, rows) in &logical(&original, resource)?.states {
+            let texts = entry.iter().chain(rows.iter().flat_map(|row| row.trigger.iter().chain(row.action.iter())));
+            for text in texts {
+                if markers.iter().any(|marker| find_bytes(text, marker, 0).is_some()) {
+                    return Err(changed_patch(resource));
+                }
+            }
+        }
+        Ok(original)
+    };
+    match unpatched() {
+        Ok(original) => Ok((original, refs)),
+        Err(error) if error.kind == ErrorKind::Profile => Err(changed_patch(resource)),
+        Err(error) => Err(error),
+    }
 }
 
 /// A campaign guard of a reply trigger: the call, its route and whether it
@@ -2707,7 +2998,7 @@ pub(crate) fn examine(resource: &str, data: &[u8], naming: Naming<'_>) -> Result
     if text_refs(resource).is_some() {
         return Ok(match text_original(data, resource, naming)? {
             None => unpatched(),
-            Some((original, refs)) => Examined { original, own: true, current: true, script_ref: None, text_refs: Some(refs) },
+            Some((original, refs)) => Examined { original, own: true, current: true, script_ref: None, text_refs: refs },
         });
     }
     Ok(match static_original(data, resource, naming)? {
@@ -2907,7 +3198,9 @@ fn resource_key(resource: &str) -> Result<String> {
 }
 
 /// Whether the bytes are this adapter's own patch, verified exactly; also an
-/// earlier version's, which [`patch_reward`] makes again from the original.
+/// earlier version's, which [`patch_reward`] makes again from the original,
+/// and a text route's patch that another mod wrote back without its
+/// recovery trailer, found by its meaning ([`stripped_text_route`]).
 ///
 /// False for an unpatched resource; raises for a changed copy of our patch.
 pub fn own_patch(resource: &str, data: &[u8], naming: Naming<'_>) -> Result<bool> {

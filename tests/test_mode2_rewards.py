@@ -1765,6 +1765,109 @@ class Mode2RewardTests(unittest.TestCase):
         self.assertEqual(rewards.REWARDS["sctelwyn"]["event_global"], "FLPR_EA_SCULPTOR")
         self.assertEqual(rewards.REWARDS["scsain"]["event_global"], "FLPR_EA_SCULPTOR")
 
+    @staticmethod
+    def text_fixture(resource):
+        """A dialogue that shows each of the text route's texts, in its states
+        and the last one in a reply of its first state, which starts it."""
+        name = resource.split(":")[1]
+        d = _Dialogue(dialogue_fixture(rewards.resource_specs(resource)), name)
+        originals = list(rewards.TEXT_REFS[resource])
+        for index, old_ref in enumerate(originals):
+            if old_ref in rewards.ACTION_TEXT_REFS.get(resource, ()):
+                continue
+            if len(originals) > 1 and index == len(originals) - 1:
+                struct.pack_into("<I", outgoing(d, 0)[0], 4, old_ref)
+            else:
+                struct.pack_into("<I", d.states[index], 0, old_ref)
+        d.state_triggers.append(b'NumTimesTalkedTo(0)\r\n')
+        struct.pack_into("<I", d.states[0], 12, len(d.state_triggers) - 1)
+        # A reply to a state the fixture does not have ends the dialogue.
+        for row in d.transitions:
+            flags = struct.unpack_from("<I", row)[0]
+            if not flags & 8 and struct.unpack_from("<I", row, 28)[0] >= len(d.states):
+                struct.pack_into("<I", row, 0, flags | 8)
+        return d.render()
+
+    @staticmethod
+    def text_rewrite(name, data, state=False):
+        """<data> as another mod writes it back after its own changes, as
+        WeiDU's ADD_TRANS_ACTION and EXTEND_BOTTOM do: the same replies in new
+        tables, without the recovery trailer; with <state>, a reply of the
+        first state to a new state of the mod's own."""
+        d = _Dialogue(data, name)
+        rows = outgoing(d, 0)
+        for row in rows:
+            flags, action = struct.unpack_from("<I", row)[0], struct.unpack_from("<I", row, 16)[0]
+            d.actions.append(b'SetGlobal("ModVar","GLOBAL",2)\r\n' + (d.actions[action] if flags & 4 else b""))
+            struct.pack_into("<I", row, 0, flags | 4)
+            struct.pack_into("<I", row, 16, len(d.actions) - 1)
+        if state:
+            added = d.state(9999, [d.transition(None, action='SetGlobal("ModVar","GLOBAL",1)')])
+            new = rows + [d.transition(added, reply=777, trigger="False()")]
+            struct.pack_into("<II", d.states[0], 4, len(d.transitions), len(new))
+            d.transitions.extend(new)
+        return d.render()
+
+    def test_a_rewritten_own_text_route_patch_is_replaced_once(self):
+        """Another mod wrote a text route's patched dialogue back, which drops
+        the recovery trailer, and changed it: Apply finds the patch by its
+        meaning, keeps the mod's changes and patches the dialogue once, as it
+        does for Kangaxx's quest (test_quest_options). The clones go where they
+        end the dialogue; before the mod's own state they stay, unreachable."""
+        resources = [resource for resource in rewards.TEXT_REFS if resource.startswith("dlg:")]
+        allocated = rewards.prepare_reward_texts(GameText(make_tlk(["Unchanged text"])), resources)[1]
+        for resource in resources:
+            name, refs = resource.split(":")[1], allocated[resource]
+            original = self.text_fixture(resource)
+            patched = rewards.patch_reward(resource, original, refs=refs)
+            size = len(_Dialogue(original, name).states)
+            clones = len(_Dialogue(patched, name).states) - size
+            for state in (False, True):
+                with self.subTest(resource=resource, state=state):
+                    modded = self.text_rewrite(name, patched, state)
+                    self.assertTrue(rewards.own_patch(resource, modded))
+                    self.assertEqual(rewards.route_reasons(resource, modded), {})
+                    recovered = rewards._text_original(modded, resource)
+                    # The clones tell the texts where the mod left their replies.
+                    if not state and resource not in rewards.ACTION_TEXT_REFS:
+                        self.assertEqual(recovered[1], refs)
+                    self.assertIn(recovered[1], (refs, None))
+                    again = rewards.patch_reward(resource, modded, refs=refs)
+                    self.assertTrue(rewards.own_patch(resource, again))
+                    self.assertEqual(rewards.patch_reward(resource, again), again)
+                    # The mod's changes patched once, as if the mod came first;
+                    # the clones left before its state aside.
+                    expected = rewards._logical(rewards.patch_reward(
+                        resource, self.text_rewrite(name, original, state), refs=refs), resource)[2]
+                    found = rewards._logical(again, resource)[2]
+                    stale = clones if state else 0
+
+                    def moved(number):
+                        return number if number < size else number + stale
+
+                    def remapped(entry):
+                        text, condition, rows = entry
+                        return text, condition, tuple(
+                            row[:6] + ((moved(row[6]),) if not row[0] & 8 and
+                                       row[5].rstrip(b"\0").lower() == name.encode() else row[6:])
+                            for row in rows)
+
+                    self.assertEqual(len(found), len(expected) + stale)
+                    self.assertEqual([found[moved(index)] for index in range(len(expected))],
+                                     [remapped(entry) for entry in expected])
+                    self.assertFalse([row for index, (_, _, rows) in enumerate(found)
+                                      if not size <= index < size + stale for row in rows
+                                      if not row[0] & 8 and size <= row[6] < size + stale])
+                    # The first state's replies keep the mod's action once.
+                    for row in found[0][2]:
+                        if row[1] != 777:
+                            self.assertEqual(row[4].count(b'SetGlobal("ModVar","GLOBAL",2)'), 1)
+        # A trailer that does not give the patch is still no copy of it.
+        resource = resources[0]
+        patched = rewards.patch_reward(resource, self.text_fixture(resource), refs=allocated[resource])
+        with self.assertRaisesRegex(ProfileError, "carries a changed copy"):
+            rewards.own_patch(resource, patched[:-20] + bytes([patched[-20] ^ 1]) + patched[-19:])
+
     def test_bg1_texts_take_the_games_numbers_and_a_journal_entry_keeps_its_title(self):
         # EET numbers BG:EE's texts 200000 higher; BG2's keep their numbers in every game.
         for game in (None, "bgee"):

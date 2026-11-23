@@ -498,7 +498,15 @@ fn patched(resource: &str, original: &[u8]) -> Vec<u8> {
     } else {
         replace(&result, b"FLPR_C", b"FLPR_Z", Some(1))
     };
-    for tampered in [changed, [&result[..], b"tamper"].concat()] {
+    let mut tampered_copies = vec![changed];
+    if resource.starts_with("dlg:") {
+        // Bytes after the end drop the recovery trailer, as another mod's
+        // rewrite does: the patch is found by its meaning and made once.
+        check_rewritten(resource, &[&result[..], b"tamper"].concat(), &result);
+    } else {
+        tampered_copies.push([&result[..], b"tamper"].concat());
+    }
+    for tampered in tampered_copies {
         assert_profile(
             patch_container_resource(resource, &tampered, None).unwrap_err(),
             "carries a changed copy of the container route's own patch",
@@ -508,6 +516,92 @@ fn patched(resource: &str, original: &[u8]) -> Vec<u8> {
         assert!(found.values().all(|reason| reason.contains("changed copy")));
     }
     result
+}
+
+/// `check_rewritten(resource, data, expected)`: `data` carries our dialogue
+/// patch without the recovery trailer; it counts as our own, every route can
+/// be prepared, and Apply patches it once, into the tables of `expected`.
+fn check_rewritten(resource: &str, data: &[u8], expected: &[u8]) -> Vec<u8> {
+    let flag = field(spec(resource), "activation_global").as_bytes().to_vec();
+    assert!(own_patch(resource, data).unwrap());
+    assert!(reasons(resource, data).is_empty());
+    let (original, golem, own) = recover(resource, data).unwrap();
+    assert_eq!((golem, own), (None, true));
+    let recovered = Dialogue::new(&original, &resource[4..]).unwrap();
+    assert!(!recovered.state_triggers.iter().chain(&recovered.triggers).any(|text| contains(text, &flag)));
+    let again = patch_container_resource(resource, data, Some(&BTreeMap::from([(38758, 100001)]))).unwrap();
+    assert_eq!(patch_container_resource(resource, &again, None).unwrap(), again);
+    assert_eq!(recover(resource, &again).unwrap(), (original, None, true));
+    let (after, wanted) = (Dialogue::new(&again, &resource[4..]).unwrap(), Dialogue::new(expected, &resource[4..]).unwrap());
+    assert_eq!(after.states, wanted.states);
+    assert_eq!(after.transitions, wanted.transitions);
+    assert_eq!(after.state_triggers, wanted.state_triggers);
+    assert_eq!(after.triggers, wanted.triggers);
+    assert_eq!(after.actions, wanted.actions);
+    again
+}
+
+/// `mod_rewrite(resource, data)`: `data` as another mod writes it back after
+/// its own changes, as WeiDU's ADD_STATE_TRIGGER, ADD_TRANS_ACTION and
+/// EXTEND_BOTTOM do: the same content in new tables, without the recovery
+/// trailer.
+fn mod_rewrite(resource: &str, data: &[u8]) -> Vec<u8> {
+    let mut dialogue = Dialogue::new(data, &resource[4..]).unwrap();
+    let site = sites(resource).1[0];
+    dialogue.state_triggers[site].extend_from_slice(b"Global(\"ModGate\",\"GLOBAL\",0)\r\n");
+    let first = u32_at(&dialogue.states[site], 4) as usize;
+    let (flags, action_id) = (u32_at(&dialogue.transitions[first], 0), u32_at(&dialogue.transitions[first], 16));
+    let mut action = b"SetGlobal(\"ModVar\",\"GLOBAL\",2)\r\n".to_vec();
+    if flags & 4 != 0 {
+        action.extend_from_slice(&dialogue.actions[action_id as usize]);
+    }
+    dialogue.actions.push(action);
+    let last = dialogue.actions.len() as u32 - 1;
+    put_u32(&mut dialogue.transitions[first], 0, flags | 4);
+    put_u32(&mut dialogue.transitions[first], 16, last);
+    dialogue.state_triggers.push(b"Global(\"ModGate\",\"GLOBAL\",1)\r\n".to_vec());
+    let transition = dialogue.transition(None, None, "", "SetGlobal(\"ModVar\",\"GLOBAL\",3)", None).unwrap();
+    let state = dialogue.state(4321, vec![transition]);
+    let entry = dialogue.state_triggers.len() as u32 - 1;
+    put_u32(&mut dialogue.states[state], 12, entry);
+    dialogue.render()
+}
+
+#[test]
+fn a_rewritten_own_dialogue_patch_is_replaced_once() {
+    // Another mod wrote a patched dialogue back with changes of its own,
+    // which drops the recovery trailer: Apply finds the patch by its
+    // meaning, keeps the mod's changes and patches each condition once, as it
+    // does for Kangaxx's quest.
+    for resource in ["dlg:samia", "dlg:safanj"] {
+        let flag = field(spec(resource), "activation_global");
+        let original = dialogue_fixture(resource, &[]);
+        let modded = mod_rewrite(resource, &patched(resource, &original));
+        let expected =
+            patch_container_resource(resource, &mod_rewrite(resource, &original), Some(&BTreeMap::from([(38758, 100001)])))
+                .unwrap();
+        let again = check_rewritten(resource, &modded, &expected);
+        check_dialogue(resource, &mod_rewrite(resource, &original), &again, &[]);
+        let after = Dialogue::new(&again, &resource[4..]).unwrap();
+        for &index in sites(resource).1 {
+            let condition = &after.state_triggers[index];
+            assert_eq!(common::builders::count(condition, format!("!Global(\"{flag}\",\"GLOBAL\",1)").as_bytes()), 1);
+            assert_eq!(common::builders::count(condition, format!("Global(\"{flag}\",\"GLOBAL\",1)").as_bytes()), 2);
+        }
+        let site = sites(resource).1[0];
+        assert!(after.state_triggers[site].ends_with(b"Global(\"ModGate\",\"GLOBAL\",0)\r\n"));
+        assert_eq!(after.state_triggers.last().unwrap(), b"Global(\"ModGate\",\"GLOBAL\",1)\r\n");
+        // A condition whose groups another mod changed past recognising
+        // leaves the route out; it is never patched twice.
+        let mut changed = Dialogue::new(&modded, &resource[4..]).unwrap();
+        changed.state_triggers[site] = replace(&changed.state_triggers[site], b"OR(", b"OR(9", Some(1));
+        let changed = changed.render();
+        assert_profile(
+            patch_container_resource(resource, &changed, None).unwrap_err(),
+            "carries a changed copy of the container route's own patch",
+        );
+        assert!(reasons(resource, &changed).values().all(|reason| reason.contains("changed copy")));
+    }
 }
 
 /// `check_script(resource, original, result, sites)`.

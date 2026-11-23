@@ -14,6 +14,9 @@ The conditions are found by their meaning, never by the bytes of one reviewed
 game: every script block and dialogue condition that tests whether the party
 has the treasure, and the block that sets the latch itself when the container
 no longer holds it. Blocks and conditions another mod added stay as found.
+A patched dialogue carries a recovery trailer; where another mod wrote it back
+since, without the trailer, the patch is found by its meaning and taken apart
+(_unpatched_dialogue).
 
 The container is found by its meaning too: the one of the quest's area that
 holds the whole treasure (treasure_container). Item Randomiser names the
@@ -35,7 +38,7 @@ from .profiles import ProfileError
 from .quest_options import _Dialogue
 from .quest_rewards import _global_guard
 from .game_text import GameText, GameTextError
-from .script_text import (ScriptError, block_actions, block_parts, block_triggers, calls,
+from .script_text import (ScriptError, block_actions, block_parts, block_triggers, calls, flag_tests,
                           integer_argument, named, naming, script_blocks, string_argument)
 
 
@@ -424,6 +427,66 @@ def _changed_patch(resource: str) -> ProfileError:
     return ProfileError(f"{_label(resource)} carries a changed copy of the container route's own patch")
 
 
+def _is_or(text: bytes, call) -> bool:
+    return call.name.lower() == b"or" and len(call.args) == 1
+
+
+def _unpatched_condition(text: bytes, flag: str) -> bytes | None:
+    """A condition without this route's groups (_condition_edits), found by
+    their meaning: (selected OR the group) AND (!selected OR the latched
+    group) becomes the group again. None when a test of <flag> is left
+    that is no such pair, or the text cannot be read."""
+    while True:
+        found = calls(text)
+        tests = flag_tests(text, flag)
+        if found is None or tests is None:
+            return None
+        if not tests:
+            return text
+        selected = next((call for call, value in tests if value), None)
+        at = found.index(selected) - 1 if selected is not None else -1
+        count = integer_argument(text, found[at], 0) if at >= 0 and _is_or(text, found[at]) else None
+        second = at + 1 + (count or 0)
+        if count is None or count < 2 or second + 1 >= len(found) or not _is_or(text, found[second]):
+            return None
+        latched = integer_argument(text, found[second], 0)
+        last = second + (latched or 0)
+        if (latched is None or latched < 2 or last >= len(found) or
+                (found[second + 1], False) not in tests):
+            return None
+        members = found[at + 2:second]
+        group = b"\r\n".join(text[call.start:call.end] for call in members) + b"\r\n"
+        if len(members) > 1:
+            group = f"OR({len(members)})\r\n".encode() + group
+        end = found[last].end
+        for newline in (b"\r\n", b"\n"):
+            if text.startswith(newline, end):
+                end += len(newline)
+                break
+        text = text[:found[at].start] + group + text[end:]
+
+
+def _unpatched_dialogue(resource: str, data: bytes) -> bytes:
+    """A dialogue under this route's own patch that another mod wrote back
+    since, which drops the recovery trailer: its conditions without the
+    route's groups, found by their meaning; the other mod's changes stay."""
+    dialogue = _read_dialogue(data, resource)
+    flag = _spec(resource)["activation_global"]
+    found = False
+    for table in (dialogue.state_triggers, dialogue.triggers):
+        for index, text in enumerate(table):
+            if flag.encode("ascii").upper() not in text.upper():
+                continue
+            restored = _unpatched_condition(text, flag)
+            if restored is None:
+                raise _changed_patch(resource)
+            found = found or restored != text
+            table[index] = restored
+    if not found:
+        raise _changed_patch(resource)
+    return dialogue.render()
+
+
 def _recover(resource, data):
     """The original, the golem text ref and whether the bytes are our own patch."""
     spec = _spec(resource)
@@ -431,7 +494,8 @@ def _recover(resource, data):
     if resource.startswith("dlg:"):
         if not data.endswith(_TRAILER):
             if marker in data:
-                raise _changed_patch(resource)
+                # Another mod wrote our patch back without the trailer.
+                return _unpatched_dialogue(resource, data), None, True
             return data, None, False
         if len(data) < 64:
             raise _changed_patch(resource)
@@ -479,7 +543,8 @@ def _resource(resource: str, data) -> str:
 
 
 def own_patch(resource: str, data: bytes) -> bool:
-    """Whether the bytes are this module's own patch, verified exactly.
+    """Whether the bytes are this module's own patch, verified exactly, or a
+    dialogue patch another mod wrote back without its recovery trailer.
 
     False for an unpatched resource; raises for a changed copy of our patch.
     """

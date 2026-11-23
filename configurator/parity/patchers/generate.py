@@ -496,7 +496,7 @@ def mode2_inputs() -> dict:
 
 def sorted_refs(found):
     """A recovered (original, refs) with its refs in key order, or None."""
-    return None if found is None else (found[0], sorted_ints(found[1]))
+    return None if found is None else (found[0], None if found[1] is None else sorted_ints(found[1]))
 
 
 # How a game names the routes: EET with its rename lists as the tests give
@@ -1255,6 +1255,20 @@ def text_route_cases(s: Scenario, originals: dict, allocated: dict) -> None:
             legacy = mode2_rewards._patch_text_dialogue(original, resource, refs, numeric_target=False)
             reward_checks(s, f"legacy {resource}", resource, legacy)
             text_original_case(s, f"legacy {resource}", resource, legacy)
+        # Another mod wrote the patched dialogue back without the recovery
+        # trailer (test_a_rewritten_own_text_route_patch_is_replaced_once).
+        name, tests = resource.split(":")[1], mode2_tests.Mode2RewardTests
+        fixed = mode2_rewards.patch_reward(resource, tests.text_fixture(resource), refs=refs)
+        for state in (False, True):
+            modded = tests.text_rewrite(name, fixed, state)
+            reward_checks(s, f"rewritten {state} {resource}", resource, modded)
+            text_original_case(s, f"rewritten {state} {resource}", resource, modded)
+            patched(s, f"rewritten {state} {resource}", resource, modded, refs=refs)
+            # The selected copies of the replies, changed past recognising.
+            broken = quest_options._Dialogue(modded, name)
+            broken.triggers = [text.replace(b'\nGlobal("FLPR_', b'\nGlobal("FLPX_', 1)
+                               for text in broken.triggers]
+            reward_checks(s, f"rewritten broken {state} {resource}", resource, broken.render())
         for defer, numeric in ((True, True), (True, False), (False, True), (False, False)):
             args = {"data": original, "resource": resource, "refs": refs, "defer_departure": defer,
                     "numeric_target": numeric}
@@ -1694,6 +1708,35 @@ def container_reason_cases(s: Scenario) -> None:
         container_patched(s, f"reasons {label} {resource} with refs", resource, data, refs={38758: 100001})
 
 
+# Conditions a container dialogue may carry, <F> its route's flag: its own
+# groups (_condition_edits), alone, twice, in another letter case and line
+# layout, and the ways they can be changed past recognising.
+UNPATCHED_CONDITIONS = (
+    ("plain", b'Global("Unrelated","GLOBAL",4)\r\nPartyHasItem("book03")\r\n'),
+    ("single", b'Global("U","GLOBAL",4)\r\nOR(2)\r\nGlobal("<F>","GLOBAL",1)\r\n!PartyHasItem("book03")\r\n'
+               b'OR(2)\r\n!Global("<F>","GLOBAL",1)\r\nGlobal("L","GLOBAL",0)\r\nTrue()\r\n'),
+    ("group", b'OR(3)\r\nGlobal("<F>","GLOBAL",1)\r\nPartyHasItem("a")\r\nPartyHasItem("b")\r\n'
+              b'OR(2)\r\n!Global("<F>","GLOBAL",1)\r\nGlobal("L","GLOBAL",1)\r\n'),
+    ("twice", b'OR(2)\nGLOBAL("<F>","global",1)\nPartyHasItem("a")\nOR(2)\n!global("<F>","GLOBAL",1)\n'
+              b'Global("L","GLOBAL",1)\nOR(2)\nGlobal("<F>","GLOBAL",1)\nPartyHasItem("b")\nOR(2)\n'
+              b'!Global("<F>","GLOBAL",1)\nGlobal("L","GLOBAL",0)'),
+    ("no or", b'Global("<F>","GLOBAL",1)\r\nPartyHasItem("a")\r\n'),
+    ("first", b'OR(2)\r\nGlobal("<F>","GLOBAL",1)\r\n'),
+    ("short", b'OR(1)\r\nGlobal("<F>","GLOBAL",1)\r\nOR(2)\r\n!Global("<F>","GLOBAL",1)\r\nTrue()\r\n'),
+    ("huge", b'OR(99999999999)\r\nGlobal("<F>","GLOBAL",1)\r\nPartyHasItem("a")\r\n'),
+    ("no second", b'OR(2)\r\nGlobal("<F>","GLOBAL",1)\r\nPartyHasItem("a")\r\nTrue()\r\nTrue()\r\n'),
+    ("latched short", b'OR(2)\r\nGlobal("<F>","GLOBAL",1)\r\nPartyHasItem("a")\r\nOR(1)\r\n'
+                      b'!Global("<F>","GLOBAL",1)\r\n'),
+    ("latched huge", b'OR(2)\r\nGlobal("<F>","GLOBAL",1)\r\nPartyHasItem("a")\r\nOR(77)\r\n'
+                     b'!Global("<F>","GLOBAL",1)\r\nTrue()\r\n'),
+    ("not excluded", b'OR(2)\r\nGlobal("<F>","GLOBAL",1)\r\nPartyHasItem("a")\r\nOR(2)\r\n'
+                     b'Global("L","GLOBAL",1)\r\n!Global("<F>","GLOBAL",1)\r\n'),
+    ("only excluded", b'OR(2)\r\n!Global("<F>","GLOBAL",1)\r\nGlobal("L","GLOBAL",1)\r\n'),
+    ("other value", b'OR(2)\r\nGlobal("<F>","GLOBAL",2)\r\nPartyHasItem("a")\r\n'),
+    ("unreadable", b'OR(2)\r\nGlobal("<F>","GLOBAL",1\r\n'),
+)
+
+
 def container_scenario(name: str, line_endings: str) -> Scenario:
     originals = container_inputs(line_endings)
     s = Scenario(name)
@@ -1749,6 +1792,21 @@ def container_scenario(name: str, line_endings: str) -> Scenario:
                                      quest_rewards._global_guard(flag, True, newline), 1)
         else:
             changed = result.replace(b"FLPR_C", b"FLPR_Z", 1)
+            # Another mod wrote the patched dialogue back without the recovery
+            # trailer (test_a_rewritten_own_dialogue_patch_is_replaced_once).
+            modded = container_tests.ContainerRewardTests.mod_rewrite(resource, result)
+            container_checks(s, f"rewritten {resource}", resource, modded)
+            container_patched(s, f"rewritten {resource}", resource, modded, {38758: 100001})
+            broken = quest_options._Dialogue(modded, resource[4:])
+            site = container_tests.FIXTURE_SITES[resource][1][0]
+            broken.state_triggers[site] = broken.state_triggers[site].replace(b"OR(", b"OR(9", 1)
+            container_checks(s, f"rewritten broken {resource}", resource, broken.render())
+            flag = container_rewards.TARGETS[container_rewards.RESOURCE_TARGETS[resource][0]]["activation_global"]
+            for label, text in UNPATCHED_CONDITIONS:
+                text = text.replace(b"<F>", flag.encode())
+                s.case(f"unpatched_condition {label} {resource}", "container_rewards._unpatched_condition",
+                       {"text": text, "flag": flag},
+                       lambda text=text, flag=flag: container_rewards._unpatched_condition(text, flag))
         for label, data in (("result", result), ("original", original), ("appended", result + b"x"),
                             ("short", result[:30]), ("changed", changed), ("tamper", result + b"tamper"),
                             ("moved", container_rewards.patch_container_resource(resource, result, refs={38758: 7}))):

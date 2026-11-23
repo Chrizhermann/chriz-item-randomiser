@@ -16,7 +16,9 @@
 //! reviewed game: every script block and dialogue condition that tests
 //! whether the party has the treasure, and the block that sets the latch
 //! itself when the container no longer holds it. Blocks and conditions
-//! another mod added stay as found.
+//! another mod added stay as found. A patched dialogue carries a recovery
+//! trailer; where another mod wrote it back since, without the trailer, the
+//! patch is found by its meaning and taken apart ([`unpatched_dialogue`]).
 //!
 //! The container is found by its meaning too: the one of the quest's area
 //! that holds the whole treasure ([`treasure_container`]). Item Randomiser
@@ -35,8 +37,8 @@ use crate::quest_options::{pad, Dialogue};
 use crate::translations::Line;
 use crate::quest_rewards::global_guard;
 use crate::script_text::{
-    block_actions, block_parts, block_triggers, calls, integer_argument, named, naming, script_blocks, string_argument,
-    Action, Script,
+    block_actions, block_parts, block_triggers, calls, flag_tests, integer_argument, named, naming, script_blocks,
+    string_argument, Action, Call, Script,
 };
 use crate::dict;
 use std::collections::{BTreeMap, BTreeSet};
@@ -732,6 +734,88 @@ fn changed_patch(resource: &str) -> Error {
     profile(format!("{} carries a changed copy of the container route's own patch", label(resource)))
 }
 
+/// An `OR(n)` call (`_is_or`).
+fn is_or(call: &Call) -> bool {
+    call.name.eq_ignore_ascii_case(b"or") && call.args.len() == 1
+}
+
+/// A condition without this route's groups ([`condition_edits`]), found by
+/// their meaning (`_unpatched_condition`): (selected OR the group) AND
+/// (!selected OR the latched group) becomes the group again. `None` when a
+/// test of `flag` is left that is no such pair, or the text cannot be read.
+pub fn unpatched_condition(text: &[u8], flag: &str) -> Option<Vec<u8>> {
+    let mut text = text.to_vec();
+    loop {
+        let found = calls(&text)?;
+        let tests = flag_tests(&text, flag)?;
+        if tests.is_empty() {
+            return Some(text);
+        }
+        let selected = tests.iter().find(|(_, value)| *value).map(|(call, _)| call);
+        let at = selected.and_then(|call| found.iter().position(|other| other == call))?.checked_sub(1)?;
+        if !is_or(&found[at]) {
+            return None;
+        }
+        let count = integer_argument(&text, &found[at], 0, None)?;
+        if count < 2 {
+            return None;
+        }
+        let second = (at + 1).saturating_add(usize::try_from(count).unwrap_or(usize::MAX));
+        if second.saturating_add(1) >= found.len() || !is_or(&found[second]) {
+            return None;
+        }
+        let latched = integer_argument(&text, &found[second], 0, None)?;
+        if latched < 2 {
+            return None;
+        }
+        let last = second.saturating_add(usize::try_from(latched).unwrap_or(usize::MAX));
+        if last >= found.len() || !tests.iter().any(|(call, value)| !value && *call == found[second + 1]) {
+            return None;
+        }
+        let members = &found[at + 2..second];
+        let mut group = members.iter().map(|call| text[call.start..call.end].to_vec()).collect::<Vec<_>>().join(&b"\r\n"[..]);
+        group.extend_from_slice(b"\r\n");
+        if members.len() > 1 {
+            group = [format!("OR({})\r\n", members.len()).into_bytes(), group].concat();
+        }
+        let mut end = found[last].end;
+        for newline in [&b"\r\n"[..], b"\n"] {
+            if text[end..].starts_with(newline) {
+                end += newline.len();
+                break;
+            }
+        }
+        text = [&text[..found[at].start], &group[..], &text[end..]].concat();
+    }
+}
+
+/// A dialogue under this route's own patch that another mod wrote back
+/// since, which drops the recovery trailer (`_unpatched_dialogue`): its
+/// conditions without the route's groups, found by their meaning; the
+/// other mod's changes stay.
+fn unpatched_dialogue(resource: &str, data: &[u8]) -> Result<Vec<u8>> {
+    let mut dialogue = read_dialogue(data, resource)?;
+    let flag = row_text(spec_for(resource)?, "activation_global");
+    let wanted = flag.as_bytes().to_ascii_uppercase();
+    let mut found = false;
+    for table in [&mut dialogue.state_triggers, &mut dialogue.triggers] {
+        for text in table.iter_mut() {
+            if find_bytes(&text.to_ascii_uppercase(), &wanted, 0).is_none() {
+                continue;
+            }
+            let Some(restored) = unpatched_condition(text, &flag) else {
+                return Err(changed_patch(resource));
+            };
+            found = found || restored != *text;
+            *text = restored;
+        }
+    }
+    if !found {
+        return Err(changed_patch(resource));
+    }
+    Ok(dialogue.render())
+}
+
 /// The original, the golem text ref and whether the bytes are our own patch
 /// (`_recover`).
 pub fn recover(resource: &str, data: &[u8]) -> Result<(Vec<u8>, Option<i64>, bool)> {
@@ -740,7 +824,8 @@ pub fn recover(resource: &str, data: &[u8]) -> Result<(Vec<u8>, Option<i64>, boo
     if resource.starts_with("dlg:") {
         if !data.ends_with(TRAILER) {
             if find_bytes(data, marker, 0).is_some() {
-                return Err(changed_patch(resource));
+                // Another mod wrote our patch back without the trailer.
+                return Ok((unpatched_dialogue(resource, data)?, None, true));
             }
             return Ok((data.to_vec(), None, false));
         }
@@ -810,7 +895,8 @@ fn known(resource: &str) -> Result<String> {
     Ok(resource)
 }
 
-/// Whether the bytes are this module's own patch, verified exactly.
+/// Whether the bytes are this module's own patch, verified exactly, or a
+/// dialogue patch another mod wrote back without its recovery trailer.
 ///
 /// False for an unpatched resource; raises for a changed copy of our patch.
 pub fn own_patch(resource: &str, data: &[u8]) -> Result<bool> {

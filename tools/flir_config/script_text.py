@@ -102,6 +102,29 @@ def named(call: Call, *names: str) -> bool:
     return call.name.decode("ascii").lower() in {name.lower() for name in names}
 
 
+def flag_tests(text: bytes, flag: str) -> list[tuple[Call, bool]] | None:
+    """The calls of <text> that test the campaign flag <flag> set (True) or
+    clear (False): Global("<flag>","GLOBAL",1) and its negation, in any
+    letter case. None when <text> is no call sequence."""
+    found = calls(text)
+    if found is None:
+        return None
+    wanted = flag.encode("ascii").upper()
+    return [(call, call.name.lower() == b"global") for call in found
+            if call.name.lower() in (b"global", b"!global") and len(call.args) == 3
+            and (string_argument(text, call, 0) or b"").upper() == wanted
+            and (string_argument(text, call, 1) or b"").upper() == b"GLOBAL"
+            and integer_argument(text, call, 2) == 1]
+
+
+_LINE_REST = re.compile(rb"[ \t]*(?:\r\n|\n)?")
+
+
+def without_call(text: bytes, call: Call) -> bytes:
+    """<text> without one call and the rest of its line."""
+    return text[:call.start] + text[_LINE_REST.match(text, call.end).end():]
+
+
 def joined(prior: bytes, line: bytes) -> bytes:
     """Append one trigger or action line to dialogue text.
 
