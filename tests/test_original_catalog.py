@@ -334,6 +334,24 @@ class OriginalCatalogTests(unittest.TestCase):
                 self.assertEqual(places["arkush.cre"], [([f"{arkush}/actor/0"], None)] * 3)
                 self.assertEqual(places["neira.cre"], [([f"{neira}/actor/0"], None)])
 
+    def test_mithykyl_stays_without_scs_and_is_left_out_once_scs_deletes_him(self):
+        # SCS #8170 deletes senill02 from AR6107 (edit_area ... delete_actor); no
+        # script creates him, so without his actor the item would never arrive.
+        rows = lambda world: [row for row in resolve_template({"items": []}, world, "bg2-original")["targets"]
+                              if row["target"] == "senill02.cre" and row["area"] == "ar6107"]
+        resources = [{"id": name} for name in ("are:ar6107", "cre:senill02")]
+        actor = _target("are:ar6107/actor/3", "are:ar6107", "actor", "Mithykyl", "cre:senill02")
+        vanilla = rows({"resources": resources, "sources": [], "targets": [actor]})
+        self.assertEqual(len(vanilla), 2)
+        self.assertEqual({(tuple(row["target_ids"]), row["binding_problem"]) for row in vanilla},
+                         {(("are:ar6107/actor/3",), None)})
+        other = _target("are:ar6107/actor/0", "are:ar6107", "actor", "Illithid", "cre:mindul01")
+        deleted = rows({"resources": resources, "sources": [], "targets": [other]})
+        self.assertEqual({(tuple(row["target_ids"]), row["binding_problem"]) for row in deleted},
+                         {((), "creature-always-goes-missing")})
+        # The other Mithykyl (senill01, AR6108) is not such a place.
+        self.assertNotIn(("bg2", "are:ar6108", "cre:senill01"), original_catalog.STATIC_ONLY_CARRIERS)
+
     def test_a_place_on_a_creature_that_always_goes_missing_is_named(self):
         # Yaga-Shura's first form keeps 1 hit point and always escapes
         # (lists/carriers/bg2.2da, Shows "never"): its item would never arrive.

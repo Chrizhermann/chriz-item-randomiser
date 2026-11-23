@@ -46,6 +46,13 @@ CARRIER_GOES_MISSING = "creature-always-goes-missing"
 # area brings in pptroll2 or torgal2. Such a place is the first version's, as a
 # place Item Randomiser names by its creature file.
 CREATURE_VERSIONS = {("bg2", "pptroll.fl", "ar1514"): "pptroll1", ("bg2", "torgal.fl", "ar1301"): "torgal"}
+# Places on a creature that only its area file places: no script, dialogue,
+# spell or item of the game creates it. With no actor of it left in that area,
+# a mod deleted it and the place's item would never arrive, so the place is
+# left out as one whose creature always goes missing. Without the mod the
+# actor is there and the place stays. SCS #8170 (BG2) runs
+# `edit_area ar6107 delete_actor senill02 mindul01 umbhul01`: Mithykyl.
+STATIC_ONLY_CARRIERS = {("bg2", "are:ar6107", "cre:senill02")}
 
 
 def creature_versions_place(row: dict) -> str | None:
@@ -554,6 +561,8 @@ def _resolve_target(row: dict, resources: set[str], unreadable: set[str],
             # such as SoD Remix take a creature out); a reward there would be lost.
             row["binding_problem"] = row["binding_problem"] or "creature-never-appears"
         elif (row["area_resource"], row["creature_resource"]) in never[campaign]:
+            row["binding_problem"] = row["binding_problem"] or CARRIER_GOES_MISSING
+        elif not matches and (campaign, row["area_resource"], row["creature_resource"]) in STATIC_ONLY_CARRIERS:
             row["binding_problem"] = row["binding_problem"] or CARRIER_GOES_MISSING
     elif kind == "store":
         name = convert_resource(raw.rsplit(".", 1)[0], "sto", campaign, game, names)

@@ -40,6 +40,14 @@ pub const CARRIER_GOES_MISSING: &str = "creature-always-goes-missing";
 const CREATURE_VERSIONS: [((&str, &str, &str), &str); 2] =
     [(("bg2", "pptroll.fl", "ar1514"), "pptroll1"), (("bg2", "torgal.fl", "ar1301"), "torgal")];
 
+/// Places on a creature that only its area file places: no script, dialogue,
+/// spell or item of the game creates it. With no actor of it left in that area,
+/// a mod deleted it and the place's item would never arrive, so the place is
+/// left out as one whose creature always goes missing. Without the mod the
+/// actor is there and the place stays. SCS #8170 (BG2) runs
+/// `edit_area ar6107 delete_actor senill02 mindul01 umbhul01`: Mithykyl.
+const STATIC_ONLY_CARRIERS: [(&str, &str, &str); 1] = [("bg2", "are:ar6107", "cre:senill02")];
+
 /// `all(row.get(key) == value ...)` for a dict row.
 fn has_values(row: &Value, expected: &[(&str, &str)]) -> bool {
     row.is_dict() && expected.iter().all(|(key, value)| row.get(key).and_then(Value::as_str) == Some(*value))
@@ -906,6 +914,12 @@ fn resolve_target(
             } else if never
                 .get(&campaign)
                 .is_some_and(|never| never.contains(&(area_resource.clone(), creature.clone())))
+            {
+                note_problem(row, CARRIER_GOES_MISSING);
+            } else if matches.is_empty()
+                && STATIC_ONLY_CARRIERS.iter().any(|(place_campaign, area, cre)| {
+                    *place_campaign == campaign && *area == area_resource && *cre == creature
+                })
             {
                 note_problem(row, CARRIER_GOES_MISSING);
             }
