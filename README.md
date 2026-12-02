@@ -35,7 +35,7 @@ EEex):
 
 ### Simple Install & Configurator Quick Start
 
-1. Download `cir-v1.0.5-windows.zip` (or the latest `cir-v<version>-windows.zip`) from
+1. Download `cir-v1.0.6-windows.zip` (or the latest `cir-v<version>-windows.zip`) from
    **[Latest Release](https://github.com/Chrizhermann/chriz-item-randomiser/releases/latest)**
    (Item Randomiser `8.x` stays on the `item-randomiser-8.x` branch; for the mod-only archive
    `cir-v<version>.zip`, supply WeiDU as `setup-cir`).
