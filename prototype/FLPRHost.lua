@@ -163,17 +163,38 @@ function Host:_refresh_parked(view)
     require_result(self.native:set_parked(requests))
 end
 
+local function retry_ready(deferral, tick, area)
+    if not deferral then return true end
+    if deferral.area ~= nil and area ~= nil then
+        return area ~= deferral.area
+    end
+    return tick >= deferral.retry
+end
+
+local function make_deferral(reason, tick, area, immediate_area_retry)
+    local retry = tick + Host.DEFER_TICKS
+    if reason == "TARGET_QUEUE_BUSY" or (immediate_area_retry and reason == "AREA_UNAVAILABLE") then
+        retry = tick + 1
+    end
+    return {
+        reason = reason,
+        retry = retry,
+        area = (reason == "AREA_UNAVAILABLE" and area ~= nil) and area or nil,
+    }
+end
+
 -- Parked rewards (Core.PHASE.parked), settled by an observation of their
 -- place: arrived, or pending for a new delivery. Outside their area this
--- costs one comparison and is tried on every step, so that a visit settles
--- them before anyone there can take or move anything (and before any other
--- reward there begins); so is a queue that is busy for a moment. Other waits
--- are retried after DEFER_TICKS. Returns true after a settle.
-function Host:_settle_parked(assignments, tick)
+-- waits until the visible area changes when deps.area is available (else
+-- checked after tick + 1, so that a visit settles them before anyone there
+-- can take or move anything and before any other reward there begins); so is
+-- a queue that is busy for a moment. Other waits are retried after
+-- DEFER_TICKS. Returns true after a settle.
+function Host:_settle_parked(assignments, tick, area)
     local parked = self.deps.core.PHASE.parked
     for _, assignment in ipairs(assignments) do
         local unit, deferral = assignment.unit, self.deferred[assignment.unit]
-        if assignment.delivery_phase == parked and (not deferral or tick >= deferral.retry) then
+        if assignment.delivery_phase == parked and retry_ready(deferral, tick, area) then
             local request = require_result(self.controller:parked_request(unit))
             local receipt, reason = self.native:settle_parked(request)
             if receipt then
@@ -183,8 +204,7 @@ function Host:_settle_parked(assignments, tick)
                 return true
             end
             if not Host.DEFERRABLE[reason] then error(reason or "HOST_OPERATION_FAILED", 0) end
-            self.deferred[unit] = { reason = reason, retry = (reason == "AREA_UNAVAILABLE" or
-                reason == "TARGET_QUEUE_BUSY") and tick + 1 or tick + Host.DEFER_TICKS }
+            self.deferred[unit] = make_deferral(reason, tick, area, true)
         end
     end
     return false
@@ -233,6 +253,7 @@ function Host:_step(tick)
     if self.guard and self.guard.check then require_result(self.guard:check()) end
     self.controller:on_observation_boundary()
     require_result(self.native:on_observation_boundary(tick))
+    local area = type(self.deps.area) == "function" and self.deps.area() or nil
     -- The assignments change only with the controller's state. Rebuilding them
     -- on every engine tick cost milliseconds in campaigns of a few hundred units.
     local version = self.controller:state_version()
@@ -276,7 +297,7 @@ function Host:_step(tick)
         self.pending = nil
         return
     end
-    if self:_settle_parked(assignments, tick) then return end
+    if self:_settle_parked(assignments, tick, area) then return end
     if self.native.observe_container_latches then
         local observed,monitor=self.native:observe_container_latches(assignments,self.deps.core.PHASE.confirmed)
         require_result(observed,monitor)
@@ -357,7 +378,7 @@ function Host:_step(tick)
         elseif phase ~= phases.confirmed and phase ~= phases.held and phase ~= phases.kept and phase ~= phases.lost then
             assert(phase == phases.pending, "DELIVERY_NOT_READY")
             local deferral = self.deferred[assignment.unit]
-            if not deferral or tick >= deferral.retry then
+            if retry_ready(deferral, tick, area) then
                 local witness, reason = self.native:inspect_target(assignment.target_id, assignment.source_id, assignment.unit)
                 if witness then
                     self.deferred[assignment.unit] = nil
@@ -372,7 +393,10 @@ function Host:_step(tick)
                     return
                 end
                 if not Host.DEFERRABLE[reason] then error(reason or "HOST_OPERATION_FAILED", 0) end
-                self.deferred[assignment.unit] = { reason = reason, retry = tick + Host.DEFER_TICKS }
+                local target_spec = self.bundle and self.bundle.fixture and self.bundle.fixture.targets and
+                    self.bundle.fixture.targets[assignment.target_id]
+                local deferral_area = (not (target_spec and target_spec.handover ~= nil)) and area or nil
+                self.deferred[assignment.unit] = make_deferral(reason, tick, deferral_area, false)
             end
             waiting = true
         end

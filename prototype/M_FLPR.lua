@@ -388,7 +388,7 @@ local ok, failure = pcall(function()
         end,
         world = function() return not not Infinity_IsMenuOnStack("WORLD_ACTIONBAR") end,
         area = function()
-            local area = EEex_Area_GetVisible()
+            local area = type(EEex_Area_GetVisible) == "function" and EEex_Area_GetVisible() or nil
             return area and area.m_resref:get():lower() or nil
         end,
         tick = function() return EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime end,

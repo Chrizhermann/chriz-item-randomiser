@@ -511,6 +511,76 @@ function cases.full_preset_guards_batch_across_one_boundary_and_fail_closed(Core
     end
 end
 
+function cases.area_unavailable_waits_for_area_change_when_area_is_reported(Core,Host)
+    local f=setup(Core,Host,{physical_only=true})
+    local current_area="ar0001"
+    local inspections=0
+    f.deps.area=function() return current_area end
+    local native_factory=f.deps.native
+    f.deps.native=function(fixture)
+        local native=native_factory(fixture)
+        local orig_inspect=native.inspect_target
+        function native:inspect_target(target_id,source_id,unit)
+            inspections=inspections+1
+            if current_area=="ar0001" then return nil,"AREA_UNAVAILABLE" end
+            return orig_inspect(self,target_id,source_id,unit)
+        end
+        return native
+    end
+    assert(f:capture())
+    f:poll_until(function(x) return x.values.flpr_s0001==3 and x.values.flpr_s0002==3 end)
+    f:poll()
+    -- Wait enough ticks to cover multiple DEFER_TICKS windows while staying in ar0001.
+    local baseline=inspections
+    assert(baseline>=1)
+    for _=1,(Host.DEFER_TICKS*3)+5 do f:poll() end
+    assert(inspections==baseline,"inspections grew while staying in same area: "..tostring(inspections).." vs "..tostring(baseline))
+    -- Switching area wakes deferred targets immediately without waiting for DEFER_TICKS.
+    current_area="ar0002"
+    f:poll()
+    assert(inspections>baseline)
+    f:poll_until(function(x) return x.host.status=="complete" end)
+end
+
+function cases.handover_target_keeps_periodic_retry_without_area_change(Core,Host)
+    local f=setup(Core,Host,{physical_only=true})
+    local current_area="ar1002"
+    local inspections=0
+    local paid=false
+    f.deps.area=function() return current_area end
+    local function with_handover(bundle)
+        if bundle then
+            bundle.fixture.targets={["are:flpru1/container/1"]={
+                handover={event_global="FLPR_ETOLGER",recipient_local="FLPR_RTOLGER"}}}
+        end
+        return bundle
+    end
+    local orig_next,orig_resolve=f.deps.next,f.deps.resolve
+    f.deps.next=function() return with_handover(orig_next()) end
+    f.deps.resolve=function(rev) return with_handover(orig_resolve(rev)) end
+    local native_factory=f.deps.native
+    f.deps.native=function(fixture)
+        local native=native_factory(fixture)
+        local orig_inspect=native.inspect_target
+        function native:inspect_target(target_id,source_id,unit)
+            inspections=inspections+1
+            if not paid then return nil,"AREA_UNAVAILABLE" end
+            return orig_inspect(self,target_id,source_id,unit)
+        end
+        return native
+    end
+    assert(f:capture())
+    f:poll_until(function(x) return x.values.flpr_s0001==3 and x.values.flpr_s0002==3 end)
+    f:poll()
+    local baseline=inspections
+    assert(baseline>=1)
+    for _=1,Host.DEFER_TICKS+2 do f:poll() end
+    assert(inspections>baseline,"handover target must still retry in same area: "..tostring(inspections).." vs "..tostring(baseline))
+    paid=true
+    for _=1,Host.DEFER_TICKS+2 do f:poll() end
+    f:poll_until(function(x) return x.host.status=="complete" end)
+end
+
 return cases
 '''
 
