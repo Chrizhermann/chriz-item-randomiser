@@ -17,31 +17,47 @@ stores (10210) and Watcher's Keep statues that stay (10300). These need neither 
 EEex and also install on BG2:EE.
 
 Download the [latest release](https://github.com/Chrizhermann/chriz-item-randomiser/releases/latest):
-players take `cir-v<version>-windows.zip`. Item Randomiser 8.x, which this repository
-maintained before, stays on the `item-randomiser-8.x` branch and its releases.
+players take `cir-v1.0.5-windows.zip` (or the latest `cir-v<version>-windows.zip`). Item
+Randomiser 8.x, which this repository maintained before, stays on the
+`item-randomiser-8.x` branch and its releases.
 
 ## Requirements
 
-- Baldur's Gate: Enhanced Edition, Baldur's Gate II: Enhanced Edition or the Enhanced
+- Baldur's Gate: Enhanced Edition, Baldur's Gate II: Enhanced Edition, or the Enhanced
   Edition Trilogy (EET). Siege of Dragonspear, where a store installed it as a DLC
-  archive (`sod-dlc.zip`), must be merged into the game first, for example with DLC
-  Merger.
-- Game version 2.7.3.0 or 2.6.6.0, the versions EEex 1.2 supports.
+  archive (`sod-dlc.zip`), must be merged into the game first (for example with DLC
+  Merger).
+- Game version 2.7.3.0 or 2.6.6.0, supported by EEex.
 - EEex with its LuaJIT component; start the game with `InfinityLoader.exe`.
 
-## Installation
+## Installation & Quick Start (Windows)
 
-Extract the release into the game directory so the `cir` folder is beside `chitin.key`,
-then run `setup-cir`. The Windows package (`cir-v<version>-windows.zip`) contains
-`setup-cir.exe`, a copy of WeiDU, and the configurator; with the mod archive alone
-(`cir-v<version>.zip`), supply a current WeiDU executable for your platform as
-`setup-cir`. Install CIR after every mod that changes the user interface or the new-game
-template (`UI.MENU`, `BALDUR.GAM`).
+1. Extract `cir-v1.0.5-windows.zip` into your game folder so the `cir` directory is
+   beside `chitin.key`, then run `setup-cir.exe`. Install CIR **after** every mod
+   that changes the UI or new-game template (`UI.MENU`, `BALDUR.GAM`).
+2. Installing alone changes nothing in play yet. Close the game and double-click
+   `cir\cir-configurator.exe` — it scans your installed mods and opens the configurator
+   in your browser (no Python required).
+3. Click **Start from a preset** (`(1)`) in the top toolbar:
 
-Installing changes nothing in play until a configuration is applied: after the whole
-mod stack is installed, close the game and double-click `cir/cir-configurator.exe` (from
-the Windows package). It scans the game and opens the configurator in the browser to
-apply a configuration; it needs no Python. See the [readme](readme-cir.html).
+   ![Open preset dialog](docs/images/quickstart-1-open-preset.png)
+
+4. Choose your **Game preset** (`(1)`, for example **BG1: Boss Loot by aShuN** for a
+   standalone BG1:EE run, or Item Randomiser's original lists), select `Original` or
+   `Extended` for **Item pool** and **Recipient pool** (`(2)`) along with options
+   such as **Include spell scrolls** and **ToTSC tome variant**, then click **Create
+   preset draft** (`(3)`):
+
+   ![Select preset and pools](docs/images/quickstart-2-select-preset.png)
+
+5. Click **Check configuration** (`(1)`) to verify the draft against your installed
+   mods, then click **Apply for next game** (`(2)`). Close the configurator and start
+   the game via `InfinityLoader.exe` to begin a new randomised adventure:
+
+   ![Check and apply](docs/images/quickstart-3-check-apply.png)
+
+With the mod-only archive (`cir-v<version>.zip`), supply a current WeiDU executable for
+your platform as `setup-cir`. See the [readme](readme-cir.html) for full details.
 
 ## Development
 
