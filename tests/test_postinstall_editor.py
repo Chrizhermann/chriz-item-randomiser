@@ -549,7 +549,7 @@ class EditorTests(unittest.TestCase):
                 server.shutdown()
                 thread.join(timeout=5)
 
-    def test_source_results_show_full_finite_shop_stock(self):
+    def test_source_results_show_one_reward_copy_for_finite_shop_stock(self):
         fx = self.fx
         (fx.override / "shop.sto").write_bytes(make_sto([
             (item_record("SYNTH001", expiration=0, charges=(1, 0, 0), flags=1), 3, 0)]))
@@ -557,7 +557,7 @@ class EditorTests(unittest.TestCase):
         self.reset_editor()
         records = self.editor.get("/api/sources", {"item": "synth001"})["records"]
         shop = next(row for row in records if row["kind"] == "store")
-        self.assertEqual(shop["quantity"], 3)
+        self.assertEqual(shop["quantity"], 1)
         self.assertEqual(next(row for row in records if row["kind"] == "container")["quantity"], 1)
 
 

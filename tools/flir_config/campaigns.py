@@ -195,11 +195,13 @@ def _validate_source(row: dict, *, spell_shield: dict | None = None) -> int:
                 or owner != f"{resource}/container/{index}"):
             raise ProfileError("Campaign container source has ambiguous ownership")
     if kind == "store":
-        if (record.get("quantity") != quantity or type(record.get("quantity")) is not int
+        stock = record.get("quantity")
+        if (type(stock) is not int or not 1 <= stock <= 0xFFFFFFFF
+                or quantity not in (1, stock)
                 or record.get("infinite_supply") is not False
                 or type(record.get("infinite_supply_flag")) is not int
                 or record["infinite_supply_flag"] != 0):
-            raise ProfileError("Campaign store quantity must match finite stock")
+            raise ProfileError("Campaign store quantity must be 1 or match finite stock")
     elif quantity != 1:
         raise ProfileError("A physical non-store source contains one reward record")
     return quantity
@@ -510,7 +512,7 @@ def compile_campaign(profile: dict, catalog: dict, world: dict, plan: dict, *,
                     "resource_sha256": source["resource_sha256"]})
             continue
         body["sources"].append({"id": source["id"],
-            "quantity": source["record"]["quantity"] if source["kind"] == "store" else 1,
+            "quantity": 1,
             "record": deepcopy(source), "resource_sha256": selected["resource_sha256"]})
         if "replacement" in selected:
             body["sources"][-1]["replacement"] = deepcopy(selected["replacement"])

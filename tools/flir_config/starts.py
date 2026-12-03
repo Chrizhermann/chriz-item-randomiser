@@ -133,7 +133,7 @@ def _units(plan: dict, places: _Places) -> dict[str, int]:
     for choice in plan["sources"]:
         for identity in choice["source_ids"]:
             source = places.sources[identity]
-            units[identity] = source["record"]["quantity"] if source["kind"] == "store" else 1
+            units[identity] = 1
         for identity in choice["registration_ids"]:
             units[identity] = registrations[identity]["copies"]
     return units

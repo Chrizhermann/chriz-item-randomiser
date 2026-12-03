@@ -17,7 +17,7 @@ from flir_config.resources import scan_game  # noqa: E402
 from flir_config.sources import scan_world  # noqa: E402
 from test_postinstall_blpool_script import write_registry  # noqa: E402
 from test_postinstall_resources import make_game, make_itm, mark_eet, snapshot  # noqa: E402
-from test_postinstall_world_formats import item_record, make_are, make_cre  # noqa: E402
+from test_postinstall_world_formats import item_record, make_are, make_cre, make_sto  # noqa: E402
 
 
 def source_row(identity, *, adapter="physical", item="synth001", source_ids=None,
@@ -567,6 +567,84 @@ class OriginalConfigurationTests(unittest.TestCase):
         self.assertTrue(all("unshey" not in identity
                             for identity in plan["randomization"]["sources"]))
         self.assertEqual(len(plan["target_registrations"]), 2)
+
+    def test_sorcerous_sundries_multi_copy_stock_compiles_one_reward_per_row(self):
+        from flir_config.campaigns import compile_campaign
+        from flir_config.native_export import _compile
+        from flir_config.original_configuration import fit_original_configuration
+        from flir_config.profiles import validate_catalog
+        from flir_config.sources import validate_world
+        from flir_config.templates import DEFAULT_OPTIONS
+
+        visible = bytearray(make_itm())
+        struct.pack_into("<I", visible, 0x18, 0x4c)
+        for name in ("WAND11", "WAND10", "SCRL5M", "SCRL5P", "SCRL8X"):
+            (self.root / "override" / f"{name.lower()}.itm").write_bytes(visible)
+        (self.root / "override" / "sto0703.sto").write_bytes(make_sto([
+            (item_record("WAND11", expiration=0, charges=(20, 0, 0), flags=1), 10, 0),
+            (item_record("WAND10", expiration=0, charges=(10, 0, 0), flags=1), 10, 0),
+            (item_record("SCRL5M", expiration=0, charges=(1, 0, 0), flags=1), 20, 0),
+            (item_record("SCRL5P", expiration=0, charges=(1, 0, 0), flags=1), 20, 0),
+        ]))
+        (self.root / "override" / "ulgoth.sto").write_bytes(make_sto([
+            (item_record("WAND11", expiration=0, charges=(25, 0, 0), flags=1), 1, 0),
+        ]))
+        (self.root / "override" / "bg0308.are").write_bytes(make_are(
+            [item_record("SCRL5P", expiration=0, charges=(1, 0, 0), flags=1)],
+            [("Chest", 0, 1)]))
+        (self.root / "override" / "bg0511.are").write_bytes(make_are(
+            [item_record("SCRL5P", expiration=0, charges=(1, 0, 0), flags=1)],
+            [("Chest", 0, 1)]))
+        (self.root / "override" / "udduer01.sto").write_bytes(make_sto([]))
+        (self.root / "override" / "dest.are").write_bytes(make_are([], [
+            ("P1", 0, 0), ("P2", 0, 0), ("P3", 0, 0), ("P4", 0, 0),
+            ("P5", 0, 0), ("P6", 0, 0), ("P7", 0, 0), ("P8", 0, 0),
+        ]))
+        catalog = scan_game(self.root)
+        world = scan_world(catalog)
+
+        def row(identity, item, tier, resource, source_id):
+            data = source_row(identity, item=item.lower(), tier=tier,
+                              resource=resource, source_ids=[source_id])
+            data["ident"] = "x"
+            return data
+
+        draft = self._draft()
+        draft["options"] = DEFAULT_OPTIONS | {"scrolls": True, "more_spell_shield": True}
+        draft["items"] = [
+            row("w11-ss", "wand11", "27", "sto:sto0703", "sto:sto0703/item/0"),
+            row("w11-ub", "wand11", "29", "sto:ulgoth", "sto:ulgoth/item/0"),
+            row("w10-ss", "wand10", "28", "sto:sto0703", "sto:sto0703/item/1"),
+            row("s5m-ss", "scrl5m", "sd", "sto:sto0703", "sto:sto0703/item/2"),
+            row("s5p-ss", "scrl5p", "se", "sto:sto0703", "sto:sto0703/item/3"),
+            row("s5p-a1", "scrl5p", "se", "are:bg0308", "are:bg0308/container/0/item/0"),
+            row("s5p-a2", "scrl5p", "se", "are:bg0511", "are:bg0511/container/0/item/0"),
+        ]
+        draft["targets"] = [
+            {**target_row(f"loc-{i}", "x", tier), "target_ids": [f"are:dest/container/{i}"]}
+            for i, tier in enumerate(("27", "28", "29", "sd", "se", "se", "se"))
+        ]
+        with patch("flir_config.original_configuration.resolve_template", return_value=draft), \
+                patch("flir_config.original_registrations.resolve_template", return_value=draft):
+            result = fit_original_configuration(catalog, world, "eet-original")
+            campaign = compile_campaign(result["profile"], catalog, world, result["plan"])
+
+        self.assertEqual(result["not_used"], [])
+        counts = {src["id"]: src["quantity"] for src in campaign["sources"]}
+        self.assertEqual(counts, {
+            "sto:sto0703/item/0": 1,
+            "sto:ulgoth/item/0": 1,
+            "sto:sto0703/item/1": 1,
+            "sto:sto0703/item/2": 1,
+            "sto:sto0703/item/3": 1,
+            "are:bg0308/container/0/item/0": 1,
+            "are:bg0511/container/0/item/0": 1,
+        })
+        self.assertEqual(campaign["spell_shield"]["quantity"], 3)
+        native = _compile(campaign, world, validate_world(world, catalog),
+                          validate_catalog(catalog), catalog=catalog)[0]
+        self.assertEqual(native["sources"]["sto:sto0703/item/0"]["quantity"], 10)
+        self.assertEqual(native["sources"]["sto:sto0703/item/2"]["quantity"], 20)
 
 
 if __name__ == "__main__":

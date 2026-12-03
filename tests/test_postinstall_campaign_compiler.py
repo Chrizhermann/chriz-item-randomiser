@@ -89,7 +89,8 @@ class CampaignCompilerTests(unittest.TestCase):
         by_id = {row["id"]: row for row in self.world["sources"]}
         for row in body["sources"]:
             self.assertEqual(row["record"], by_id[row["id"]])
-        self.assertEqual(sum(row["quantity"] for row in body["sources"]), 6)
+            self.assertEqual(row["quantity"], 1)
+        self.assertEqual(sum(row["quantity"] for row in body["sources"]), 4)
         creature = next(row for row in body["sources"] if row["id"] == "cre:actor/item/1")
         self.assertEqual(creature["record"]["record"]["charges"], [2, 9, 0])
         self.assertEqual(creature["record"]["record"]["flags"], 4)
@@ -353,17 +354,38 @@ class CampaignCompilerTests(unittest.TestCase):
         with self.assertRaisesRegex(ProfileError, "another scan"):
             self.compile()
 
-    def test_source_reward_unit_limit_counts_store_stock_and_never_truncates(self):
-        for stock, valid in ((4096, True), (4097, False)):
-            (self.game / "override" / "shop.sto").write_bytes(make_sto([(item_record(flags=1), stock, 0)]))
-            self.world = scan_world(self.catalog)
-            plan = self.plan(["sto:shop/item/0"], capacity=stock)
-            if valid:
-                body = self.compile(plan)
-                self.assertEqual(body["sources"][0]["quantity"], 4096)
-            else:
+    def test_store_stock_collapses_to_one_reward_unit_and_limit_still_enforced(self):
+        (self.game / "override" / "shop.sto").write_bytes(make_sto([(item_record(flags=1), 5000, 0)]))
+        self.world = scan_world(self.catalog)
+        plan = self.plan(["sto:shop/item/0"], capacity=1)
+        body = self.compile(plan)
+        self.assertEqual(body["sources"][0]["quantity"], 1)
+        self.assertEqual(body["sources"][0]["record"]["record"]["quantity"], 5000)
+
+        item_hash = next(row["sha256"] for row in self.catalog["items"] if row["resref"] == "synth001")
+        for copies, valid in ((4095, True), (4096, False)):
+            virtual = virtual_registration("synth001", "original-blank", copies, item_hash, [0, 0, 0])
+            combined = new_binding_plan(self.profile, self.catalog, self.world)
+            combined["registrations"] = [virtual]
+            combined["sources"] = [{"item": "synth001", "policy": "relocate",
+                                    "source_ids": ["sto:shop/item/0"], "registration_ids": [virtual["id"]]}]
+            combined["targets"] = [{"id": "are:area/actor/1", "capacity": 1, "optional": False}]
+            combined["randomization"] = {
+                "sources": {
+                    "sto:shop/item/0": {"tier": "low", "loss_exempt": True, "exclude_targets": []},
+                    virtual["id"]: {"tier": "low", "loss_exempt": True, "exclude_targets": []},
+                },
+                "targets": {"are:area/actor/1": ["low"]},
+                "loss_percent": 0,
+                "unrandomized_percent": 0,
+                "overflow": True,
+            }
+            if not valid:
                 with self.assertRaisesRegex(ProfileError, "reward units.*4096"):
-                    self.compile(plan)
+                    self.compile(combined)
+            else:
+                add_body = self.compile(combined)
+                self.assertEqual(sum(row["quantity"] for row in add_body["sources"]), 4096)
 
     def test_total_target_capacity_limit_and_absent_oversized_choice_are_rejected(self):
         for choices in ([{"id": "cre:actor", "capacity": 4097, "optional": False}],
@@ -533,12 +555,20 @@ class CampaignCompilerTests(unittest.TestCase):
                 read_campaign(self.store, revision)
 
     def test_store_stock_count_cannot_be_forged_even_with_recomputed_hash(self):
-        self.write(self.plan(["sto:shop/item/0"], capacity=3))
+        self.write(self.plan(["sto:shop/item/0"], capacity=1))
         body = read_campaign(self.store)
-        body["sources"][0]["quantity"] = 2
-        revision = self.replace_artifact(body)
-        with self.assertRaisesRegex(ProfileError, "finite stock"):
-            read_campaign(self.store, revision)
+        self.assertEqual(body["sources"][0]["quantity"], 1)
+        legacy = deepcopy(body)
+        legacy["sources"][0]["quantity"] = 3
+        legacy["targets"][0]["capacity"] = 3
+        legacy_revision = self.replace_artifact(legacy)
+        self.assertEqual(read_campaign(self.store, legacy_revision)["sources"][0]["quantity"], 3)
+        for forged in (2, 4):
+            tampered = deepcopy(body)
+            tampered["sources"][0]["quantity"] = forged
+            revision = self.replace_artifact(tampered)
+            with self.subTest(forged=forged), self.assertRaisesRegex(ProfileError, "finite stock"):
+                read_campaign(self.store, revision)
 
     def test_revision_pointer_and_filename_are_checked(self):
         result = self.write()

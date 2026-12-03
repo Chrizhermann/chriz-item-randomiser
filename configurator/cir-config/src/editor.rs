@@ -746,7 +746,10 @@ impl Editor {
                         continue;
                     }
                     let record = field(&source, "record")?;
-                    let quantity = if kind == "store" { field(record, "quantity")?.clone() } else { Value::Int(1) };
+                    if kind == "store" {
+                        let _ = field(record, "quantity")?;
+                    }
+                    let quantity = Value::Int(1);
                     let owner = field(&source, "owner")?;
                     let owner_label = match owner.as_str().and_then(|owner| self.index.target(&self.world, owner)) {
                         Some(target) => self.label(target)?,

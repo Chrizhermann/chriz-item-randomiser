@@ -1001,9 +1001,14 @@ impl<'a> Compiler<'a> {
                 (true, Some(shield)) => shield.at("record_index")?.clone(),
                 _ => record.at("record_index")?.clone(),
             };
+            let endpoint_quantity = match (stock_option, self.shield) {
+                (true, Some(shield)) => shield.at("quantity")?.clone(),
+                _ => record.at("quantity")?.clone(),
+            };
+            let _ = selected.at("quantity")?;
             let mut endpoint = crate::dict! {
                 "kind" => "guarded-store", "store" => tail(resource, 4), "record_index" => record_index,
-                "quantity" => selected.at("quantity")?.clone(), "payload" => payload(record)?,
+                "quantity" => endpoint_quantity, "payload" => payload(record)?,
                 "identity" => source_identity()?,
             };
             if stock_option {

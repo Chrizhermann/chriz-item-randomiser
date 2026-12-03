@@ -463,12 +463,10 @@ fn units(plan: &Value, places: &Places<'_>) -> Result<Vec<(String, Value)>> {
         for identity in identities(choice.at("source_ids")?)? {
             let identity = py_str(&identity);
             let source = places.source(&identity)?;
-            let value = if source.at("kind")?.as_str() == Some("store") {
-                source.at("record")?.at("quantity")?.clone()
-            } else {
-                Value::Int(1)
-            };
-            set(identity, value);
+            if source.at("kind")?.as_str() == Some("store") {
+                let _ = source.at("record")?.at("quantity")?;
+            }
+            set(identity, Value::Int(1));
         }
         for identity in identities(choice.at("registration_ids")?)? {
             let identity = py_str(&identity);

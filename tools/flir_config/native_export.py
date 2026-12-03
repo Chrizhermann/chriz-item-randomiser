@@ -587,7 +587,7 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
             native["sources"][identity] = {
                 "kind": "guarded-store", "store": source["resource"][4:],
                 "record_index": shield["record_index"] if stock_option else record["record_index"],
-                "quantity": selected["quantity"],
+                "quantity": shield["quantity"] if stock_option else record["quantity"],
                 "payload": {key: record[key] for key in ("resref", "expiration", "charges", "flags")},
                 "identity": _digest({"source": selected})}
             if stock_option:

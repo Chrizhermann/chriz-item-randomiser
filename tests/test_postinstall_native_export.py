@@ -1,5 +1,6 @@
 """Native export checks on a temporary synthetic installation only."""
 
+from copy import deepcopy
 import json
 from pathlib import Path
 import re
@@ -92,13 +93,9 @@ class NativeExportTests(unittest.TestCase):
                       if row["kind"] == "store" and row["item"] == "synth001")
         plan["sources"] = [{"item": "synth001", "policy": "relocate",
                             "source_ids": [source["id"]], "registration_ids": []}]
-        quantity = source["record"]["quantity"]
-        capacity = quantity if target_capacity is None else target_capacity
+        capacity = 1 if target_capacity is None else target_capacity
         plan["targets"] = [{"id": target, "capacity": capacity,
                             "optional": False}]
-        if capacity < quantity:
-            plan["targets"].append({"id": "are:area/actor/0", "capacity": quantity - capacity,
-                                    "optional": False})
         return write_campaign(profile, self.catalog, self.world, plan, self.store)["revision"], source
 
     def test_finite_store_row_exports_exact_private_before_and_after(self):
@@ -191,13 +188,26 @@ class NativeExportTests(unittest.TestCase):
         revision, _ = self.write_store_source(target="sto:shop")
         self.export(revision)
         manifest = read_campaign(self.store, revision)
-        self.assertEqual(manifest["sources"][0]["quantity"], 2)
-        self.assertEqual(manifest["targets"][0]["capacity"], 2)
-        split, _ = self.write_store_source(target="sto:shop", target_capacity=1)
-        self.export(split)
+        self.assertEqual(manifest["sources"][0]["quantity"], 1)
+        self.assertEqual(manifest["targets"][0]["capacity"], 1)
         native = json.loads((self.output / "campaign-store" / "revisions" /
-                             f"{split}.native.json").read_bytes())
-        self.assertEqual(set(native["targets"]), {"sto:shop", "are:area/actor/0"})
+                             f"{revision}.native.json").read_bytes())
+        self.assertEqual(native["sources"]["sto:origin/item/0"]["quantity"], 2)
+
+        # Stored pre-1.0.8 revisions where manifest source quantity equalled
+        # finite shop stock remain valid and export alongside 1.0.8 revisions.
+        legacy = deepcopy(manifest)
+        legacy["sources"][0]["quantity"] = 2
+        legacy["targets"][0]["capacity"] = 2
+        legacy["revision"] = _digest({key: value for key, value in legacy.items() if key != "revision"})
+        legacy_rev = legacy["revision"]
+        legacy_base = self.store / "revisions" / legacy_rev
+        Path(str(legacy_base) + ".json").write_bytes(canonical_bytes(legacy))
+        Path(str(legacy_base) + ".lua").write_bytes(_render_lua(legacy))
+        self.export(legacy_rev)
+        legacy_native = json.loads((self.output / "campaign-store" / "revisions" /
+                                    f"{legacy_rev}.native.json").read_bytes())
+        self.assertEqual(legacy_native["sources"]["sto:origin/item/0"]["quantity"], 2)
         distinct = self.write(items=("synth001", "synth002"), target="sto:shop")
         self.export(distinct)
         native = json.loads((self.output / "campaign-store" / "revisions" /

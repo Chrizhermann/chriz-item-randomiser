@@ -1707,10 +1707,9 @@ pub fn bind_profile(profile: &Value, catalog: &Value, world: &Value, plan: &Valu
             }
             selected_sources.push(Value::Dict(selected));
             if row.at("kind")?.as_str() == Some("store") {
-                reward_units = reward_units.add(row.at("record")?.at("quantity")?);
-            } else {
-                reward_units = reward_units.add(&Value::Int(1));
+                let _ = row.at("record")?.at("quantity")?;
             }
+            reward_units = reward_units.add(&Value::Int(1));
         }
         for identity in registration_ids {
             let row = registration_index.get(identity).map(|position| registrations[*position].1);

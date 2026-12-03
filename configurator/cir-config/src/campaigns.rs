@@ -250,11 +250,11 @@ fn validate_source(row: &Value, spell_shield: Option<&Value>) -> Result<i64> {
     }
     if kind == "store" {
         let stock = record.get("quantity");
-        if !matches!(stock, Some(Value::Int(count)) if *count == quantity)
+        if !matches!(stock, Some(Value::Int(count)) if (1..=0xFFFF_FFFF).contains(count) && (quantity == 1 || *count == quantity))
             || !matches!(record.get("infinite_supply"), Some(Value::Bool(false)))
             || !matches!(record.get("infinite_supply_flag"), Some(Value::Int(0)))
         {
-            return Err(Error::profile("Campaign store quantity must match finite stock"));
+            return Err(Error::profile("Campaign store quantity must be 1 or match finite stock"));
         }
     } else if quantity != 1 {
         return Err(Error::profile("A physical non-store source contains one reward record"));
@@ -809,11 +809,10 @@ pub fn compile_campaign(
             sources.push(Value::Dict(row));
             continue;
         }
-        let quantity = if source.at("kind")?.as_str() == Some("store") {
-            source.at("record")?.at("quantity")?.clone()
-        } else {
-            Value::Int(1)
-        };
+        if source.at("kind")?.as_str() == Some("store") {
+            let _ = source.at("record")?.at("quantity")?;
+        }
+        let quantity = Value::Int(1);
         let mut row = crate::dict! {
             "id" => source.at("id")?.clone(), "quantity" => quantity, "record" => source.clone(),
             "resource_sha256" => selected.at("resource_sha256")?.clone(),

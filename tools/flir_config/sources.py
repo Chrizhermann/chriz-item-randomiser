@@ -888,7 +888,7 @@ def bind_profile(profile: dict, catalog: dict, world: dict, plan: dict, *,
                         raise ProfileError(f"Replacement item is absent: {replacement}")
                     selected_sources[-1]["replacement"] = {
                         "resref": replacement, "resource_sha256": replacement_hash}
-            reward_units += row["record"]["quantity"] if row["kind"] == "store" else 1
+            reward_units += 1
         for identity in choice["registration_ids"]:
             row = registrations.get(identity)
             if row is None or row["item"] != item or identity in used_registrations:

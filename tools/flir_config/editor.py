@@ -311,7 +311,7 @@ class Editor:
                                "registration": registration})
             page = self.page(rows, offset)
             page["records"] = [{"id": s["id"], "kind": s["kind"], "concerns": s["concerns"],
-                "quantity": s["record"]["quantity"] if s["kind"] == "store" else 1,
+                "quantity": 1,
                 "kind_label": KIND_LABELS[s["kind"]], "parts": self.parts(s["resource"]),
                 "label": (self.label(self.index["targets"][s["owner"]]) if s["owner"] in self.index["targets"]
                           else s["owner"]) + f" · item record {s['record']['record_index']}",

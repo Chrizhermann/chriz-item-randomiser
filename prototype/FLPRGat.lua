@@ -173,7 +173,8 @@ local function validate(bundle,id)
                 same_payload(selected.record.record,spec.payload) and same_payload(endpoint.payload,spec.payload) and
                 f.resource_hashes['UDDUER01.STO']==spec.resource_sha256,'CAMPAIGN_GATE_STOCK_BINDING_INVALID')
             return m.revision,index,spec.resource_sha256,{id=id,kind='store',store='udduer01',
-                record=spec.record_index,quantity=spec.quantity,payload=spec.payload,stock_option=true}
+                record=spec.record_index,quantity=spec.quantity,reward_quantity=spec.quantity,
+                payload=spec.payload,stock_option=true}
         end
         local store,record=id:match('^sto:([a-z0-9#_%-]+)/item/(%d+)$')
         record=tonumber(record)
@@ -183,13 +184,14 @@ local function validate(bundle,id)
         local source=selected.record
         assert(source.kind=='store' and source.id==id and source.resource=='sto:'..store and
             source.owner==source.resource and source.record.record_index==record and
-            not source.record.infinite_supply and source.record.quantity==selected.quantity and
-            endpoint.store==store and endpoint.quantity==selected.quantity and endpoint.record_index==record and
+            not source.record.infinite_supply and integer(source.record.quantity,1,2147483647) and
+            (selected.quantity==1 or selected.quantity==source.record.quantity) and
+            endpoint.store==store and endpoint.quantity==source.record.quantity and endpoint.record_index==record and
             same_payload(endpoint.payload,source.record) and
             f.resource_hashes[store:upper()..'.STO']==selected.resource_sha256,
             'CAMPAIGN_GATE_BINDING_INVALID')
         return m.revision,index,selected.resource_sha256,{id=id,kind='store',store=store,
-            record=record,quantity=selected.quantity,payload=endpoint.payload}
+            record=record,quantity=source.record.quantity,reward_quantity=selected.quantity,payload=endpoint.payload}
     end
     if endpoint and endpoint.kind=='guarded-creature' then
         local index,selected
@@ -1459,7 +1461,7 @@ function Runtime:_bundle(bundle)
         binding.kind==b.kind and binding.actor==b.actor and binding.area==b.area and
         binding.record==b.record and binding.slot==b.slot and
         binding.creature_resource==b.creature_resource and binding.area_hash==b.area_hash and
-        binding.store==b.store and binding.quantity==b.quantity and
+        binding.store==b.store and binding.quantity==b.quantity and binding.reward_quantity==b.reward_quantity and
         binding.container_type==b.container_type and same_payload(binding.payload,b.payload),
         'CAMPAIGN_GATE_REVISION_MISMATCH')
 end
@@ -1555,7 +1557,7 @@ function Adapter:_request(request,kind)
     local gate=self.gate
     return not self.destroyed and type(request)=='table' and request.kind==kind and request.mode=='observe-only'
         and request.index==gate.index and request.revision==gate.revision and request.source_id==gate.binding.id
-        and request.resource_sha256==gate.resource_hash and request.quantity==(gate.binding.quantity or 1) and same_payload(request.payload,gate.binding.payload)
+        and request.resource_sha256==gate.resource_hash and request.quantity==(gate.binding.reward_quantity or gate.binding.quantity or 1) and same_payload(request.payload,gate.binding.payload)
         and type(request.session)=='table' and type(request.token)=='table'
 end
 -- What keeps a removal proof from being made now, which is no evidence that the

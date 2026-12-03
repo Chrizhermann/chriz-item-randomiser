@@ -245,14 +245,14 @@ class SourceBindingTests(unittest.TestCase):
         self.assertEqual(bound["additions"][0]["copies"], 2)
         self.assertEqual(bound["reward_units"], 2)
 
-    def test_store_stock_capacity_counts_each_copy_but_keeps_stack_charges(self):
-        plan = self.plan(["sto:shop/item/0"], capacity=2)
-        with self.assertRaisesRegex(ProfileError, "cannot hold 3"):
-            bind_profile(self.profile, self.catalog, self.world, plan)
-        plan["targets"][0]["capacity"] = 3
-        bound = bind_profile(self.profile, self.catalog, self.world, plan)
+    def test_store_stock_capacity_counts_one_copy_and_keeps_stack_charges(self):
+        bound = bind_profile(self.profile, self.catalog, self.world, self.plan(["sto:shop/item/0"], capacity=1))
+        self.assertEqual(bound["sources"][0]["source"]["record"]["quantity"], 3)
         self.assertEqual(bound["sources"][0]["source"]["record"]["charges"], [7, 3, 2])
-        self.assertEqual(bound["reward_units"], 3)
+        self.assertEqual(bound["reward_units"], 1)
+        plan = self.plan(["sto:shop/item/0", "are:area/container/0/item/0"], capacity=1)
+        with self.assertRaisesRegex(ProfileError, "cannot hold 2"):
+            bind_profile(self.profile, self.catalog, self.world, plan)
 
     def test_infinite_and_empty_stock_cannot_be_relocated(self):
         for quantity, infinite in ((0, 1), (1, 1), (0, 0), (1, 2)):
