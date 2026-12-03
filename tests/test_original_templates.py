@@ -91,10 +91,10 @@ class OriginalTemplateTests(unittest.TestCase):
         self.assertTrue(all(row["runtime_support"] == "needs-endpoint-adapter"
                             for row in reverse["targets"] if row["family"] == "mode2"))
 
-    def test_recommended_preset_is_standard_without_loss_plus_scrolls_flail_heads_and_tome(self):
+    def test_recommended_preset_is_extended_without_loss_plus_scrolls_flail_heads_and_tome(self):
         preset = recommended_preset("eet")
         self.assertEqual((preset["id"], preset["items"], preset["targets"]),
-                         ("eet-original", "standard", "standard"))
+                         ("eet-original", "extended", "extended"))
         self.assertEqual(preset["options"],
                          DEFAULT_OPTIONS | {"scrolls": True, "flail_heads": True, "totsc_tome": True})
         self.assertEqual(preset["options"]["loss_mode"], "none")

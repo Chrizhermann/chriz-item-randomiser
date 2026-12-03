@@ -13,8 +13,8 @@ use cir_config::profiles::{read_json, validate_catalog};
 use cir_config::sources::{validate_world, Scans};
 use cir_config::game_names::{self, EetNames};
 use cir_config::{
-    activation, campaigns, native_export, original_catalog, original_configuration, platform, rebase, sources, starts,
-    templates, Error, ErrorKind, Result,
+    activation, campaigns, native_export, original_catalog, original_configuration, platform, pool_rules, rebase,
+    sources, starts, templates, Error, ErrorKind, Result,
 };
 use std::collections::HashMap;
 use std::path::Path;
@@ -136,6 +136,30 @@ fn run(name: &str, args: &Dict) -> Result<Value> {
         "campaign_tables" => templates::campaign_tables(&text(args, "campaign")?).map(texts),
         "template_tables" => templates::template_tables(&text(args, "template_id")?).map(texts),
         "recommended_preset" => templates::recommended_preset(&text(args, "campaign")?).map(Value::Dict),
+        "validate_pool_rules" => {
+            let rules = required(args, "rules")?;
+            let selected = argument(args, "selected_items")?;
+            let selected_set = selected
+                .as_ref()
+                .filter(|v| !v.is_null())
+                .and_then(Value::as_list)
+                .map(|rows| rows.iter().filter_map(Value::as_str).collect::<std::collections::HashSet<&str>>());
+            pool_rules::validate_pool_rules(&rules, selected_set.as_ref())
+        }
+        "filter_resolved_template" => pool_rules::filter_resolved_template(
+            &required(args, "resolved")?,
+            &required(args, "rules")?,
+            &required(args, "catalog")?,
+        ),
+        "apply_pool_rules" => {
+            let (catalog, world) = (required(args, "catalog")?, required(args, "world")?);
+            let draft = required(args, "draft")?;
+            let rules = required(args, "rules")?;
+            let checked_preset = argument(args, "checked_preset")?;
+            with_scans(args, &catalog, &world, |scans| {
+                pool_rules::apply_pool_rules(&draft, &rules, &catalog, &world, scans, checked_preset.as_ref().filter(|v| !v.is_null()))
+            })
+        }
         "build_original_configuration" => {
             let catalog = required(args, "catalog")?;
             let world = required(args, "world")?;

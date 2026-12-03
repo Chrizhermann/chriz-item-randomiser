@@ -760,13 +760,21 @@ impl Editor {
                     } else {
                         "This source type still needs runtime support."
                     };
-                    shown.push(Value::Dict(crate::dict! {
+                    let mut record_out = crate::dict! {
                         "id" => field(&source, "id")?.clone(), "kind" => kind.clone(),
                         "concerns" => field(&source, "concerns")?.clone(), "quantity" => quantity,
-                        "kind_label" => kind_label(&kind)?, "parts" => self.parts_value(source.get("resource")),
-                        "label" => format!("{owner_label} \u{b7} item record {}", crate::json::py_str(field(record, "record_index")?)),
-                        "note" => note,
-                    }));
+                    };
+                    if kind == "store" && !record.get("infinite_supply").is_some_and(Value::truthy) {
+                        record_out.insert("stock", field(record, "quantity")?.clone());
+                    }
+                    record_out.insert("kind_label", kind_label(&kind)?);
+                    record_out.insert("parts", self.parts_value(source.get("resource")));
+                    record_out.insert(
+                        "label",
+                        format!("{owner_label} \u{b7} item record {}", crate::json::py_str(field(record, "record_index")?)),
+                    );
+                    record_out.insert("note", note);
+                    shown.push(Value::Dict(record_out));
                 }
                 page.insert("records", Value::List(shown));
                 Ok(Value::Dict(page))
@@ -851,21 +859,97 @@ impl Editor {
                 self.draft = Value::Dict(crate::dict! {"profile" => profile, "plan" => plan});
             }
             "/api/template" => {
-                let generated = crate::original_configuration::fit_original_configuration(
-                    &self.catalog,
-                    &self.world,
-                    field(data, "id")?,
-                    data.get("items"),
-                    data.get("targets"),
-                    data.get("options"),
-                    Some(&self.scans()),
-                )?;
-                let mut candidate = generated.clone();
-                candidate
+                let template_id_val = field(data, "id")?;
+                let scans = self.scans();
+                let raw_rules = data.get("pool_rules").filter(|v| !v.is_null());
+                let generated = if let Some(raw_rules) = raw_rules {
+                    let validated_rules = crate::pool_rules::validate_pool_rules(raw_rules, None)?;
+                    let template_id = template_id_val
+                        .as_str()
+                        .ok_or_else(|| Error::value(format!("Unknown original template: {}", crate::json::py_str(template_id_val))))?;
+                    let game = crate::platform::preset_game(&self.world, template_id)?;
+                    let names = if game == "eet" {
+                        Some(crate::game_names::eet_names(&crate::paths::path_argument(self.world.at("game_root")?)?)?)
+                    } else {
+                        None
+                    };
+                    let resolved = crate::pool_rules::filter_resolved_template(
+                        &crate::original_catalog::resolve_template(
+                            &self.catalog,
+                            &self.world,
+                            template_id,
+                            game,
+                            data.get("items"),
+                            data.get("targets"),
+                            data.get("options"),
+                            names.as_ref(),
+                        )?,
+                        &validated_rules,
+                        &self.catalog,
+                    )?;
+                    let fitted = crate::original_configuration::fit_from(
+                        &self.catalog,
+                        &self.world,
+                        template_id_val,
+                        Some(&scans),
+                        &|_, _, _| Ok(resolved.clone()),
+                    )?;
+                    let draft_pair = Value::Dict(crate::dict! {
+                        "profile" => fitted.at("profile")?.clone(),
+                        "plan" => fitted.at("plan")?.clone(),
+                    });
+                    crate::pool_rules::apply_pool_rules(
+                        &draft_pair,
+                        &validated_rules,
+                        &self.catalog,
+                        &self.world,
+                        Some(&scans),
+                        Some(&fitted),
+                    )?
+                } else {
+                    crate::original_configuration::fit_original_configuration(
+                        &self.catalog,
+                        &self.world,
+                        template_id_val,
+                        data.get("items"),
+                        data.get("targets"),
+                        data.get("options"),
+                        Some(&scans),
+                    )?
+                };
+                let mut candidate = Value::Dict(crate::dict! {
+                    "profile" => generated.at("profile")?.clone(),
+                    "plan" => generated.at("plan")?.clone(),
+                });
+                let preserve_id = data.get("preserve_id").and_then(Value::as_str).filter(|id| is_profile_id(id));
+                let profile_mut = candidate
                     .get_mut("profile")
                     .and_then(Value::as_dict_mut)
-                    .ok_or_else(|| Error::key("profile"))?
-                    .insert("id", Editor::new_id());
+                    .ok_or_else(|| Error::key("profile"))?;
+                profile_mut.insert("id", preserve_id.map_or_else(Editor::new_id, str::to_string));
+                if let Some(preserve_name) = data
+                    .get("preserve_name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    profile_mut.insert("name", preserve_name);
+                }
+                if let Some(pricing) = data.get("shop_pricing").and_then(Value::as_dict) {
+                    let mut pricing = pricing.clone();
+                    let kept: HashSet<String> = profile_mut
+                        .get("items")
+                        .and_then(Value::as_list)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect();
+                    if let Some(base) = pricing.get_mut("base_prices").and_then(Value::as_dict_mut) {
+                        base.retain(|k, _| kept.contains(k));
+                    }
+                    profile_mut.insert("shop_pricing", Value::Dict(pricing));
+                }
                 let checked = self.checked(&candidate)?;
                 let previous = std::mem::replace(&mut self.draft, checked);
                 let state = (|| -> Result<Value> {
@@ -880,6 +964,22 @@ impl Editor {
                     self.draft = previous;
                 }
                 return state;
+            }
+            "/api/rules" => {
+                let draft_input = Value::Dict(crate::dict! {
+                    "profile" => field(data, "profile")?.clone(),
+                    "plan" => field(data, "plan")?.clone(),
+                });
+                let checked = self.checked(&draft_input)?;
+                let updated = crate::pool_rules::apply_pool_rules(
+                    &checked,
+                    field(data, "pool_rules")?,
+                    &self.catalog,
+                    &self.world,
+                    Some(&self.scans()),
+                    None,
+                )?;
+                self.draft = self.checked(&updated)?;
             }
             "/api/save" => {
                 let mut draft = self.checked(data)?;

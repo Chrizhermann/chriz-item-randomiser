@@ -250,11 +250,11 @@ fn validate_source(row: &Value, spell_shield: Option<&Value>) -> Result<i64> {
     }
     if kind == "store" {
         let stock = record.get("quantity");
-        if !matches!(stock, Some(Value::Int(count)) if (1..=0xFFFF_FFFF).contains(count) && (quantity == 1 || *count == quantity))
+        if !matches!(stock, Some(Value::Int(count)) if (1..=0xFFFF_FFFF).contains(count) && (1..=*count).contains(&quantity))
             || !matches!(record.get("infinite_supply"), Some(Value::Bool(false)))
             || !matches!(record.get("infinite_supply_flag"), Some(Value::Int(0)))
         {
-            return Err(Error::profile("Campaign store quantity must be 1 or match finite stock"));
+            return Err(Error::profile("Campaign store quantity must be between 1 and finite stock"));
         }
     } else if quantity != 1 {
         return Err(Error::profile("A physical non-store source contains one reward record"));
@@ -355,7 +355,11 @@ fn same_keys(dict: &Dict, rows: &[(&str, &Value)]) -> bool {
 fn validate_randomization(value: &Value, sources: &[Value], targets: &[Value]) -> Result<()> {
     let mut expected = vec!["sources", "targets", "loss_percent", "unrandomized_percent"];
     if let Some(present) = value.as_dict() {
-        expected.extend(["overflow", "row_filters"].into_iter().filter(|key| present.contains_key(key)));
+        expected.extend(
+            ["overflow", "row_filters", "item_caps", "spread_duplicates"]
+                .into_iter()
+                .filter(|key| present.contains_key(key)),
+        );
     }
     let metadata = fields(Some(value), &expected, "randomization")?;
     let overflow = match metadata.get("overflow") {
@@ -363,6 +367,31 @@ fn validate_randomization(value: &Value, sources: &[Value], targets: &[Value]) -
         Some(Value::Bool(flag)) => *flag,
         Some(_) => return Err(Error::profile("Invalid randomization overflow flag")),
     };
+    if let Some(spread) = metadata.get("spread_duplicates") {
+        if !matches!(spread, Value::Bool(_)) {
+            return Err(Error::profile("Invalid randomization spread_duplicates flag"));
+        }
+    }
+    if let Some(caps_val) = metadata.get("item_caps") {
+        let Some(caps) = caps_val.as_dict().filter(|d| !d.is_empty()) else {
+            return Err(Error::profile("Randomization item caps must map selected items to counts"));
+        };
+        let source_items: HashSet<&str> = sources
+            .iter()
+            .filter_map(|row| row.get("record").and_then(|r| r.get("item")).and_then(Value::as_str))
+            .collect();
+        for (key, cap) in caps.iter() {
+            let valid_id = (1..=8).contains(&key.len())
+                && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"#_-".contains(&b));
+            if !valid_id {
+                return Err(Error::profile("Invalid item ID in randomization item caps"));
+            }
+            if !source_items.contains(key) {
+                return Err(Error::profile("Randomization item cap must name a selected source item"));
+            }
+            integer(Some(cap), "randomization item cap", 1, MAX_REWARD_UNITS)?;
+        }
+    }
     fn identity_of(row: &Value) -> &str {
         row.get("id").and_then(Value::as_str).unwrap_or("")
     }
@@ -812,7 +841,7 @@ pub fn compile_campaign(
         if source.at("kind")?.as_str() == Some("store") {
             let _ = source.at("record")?.at("quantity")?;
         }
-        let quantity = Value::Int(1);
+        let quantity = selected.get("quantity").cloned().unwrap_or(Value::Int(1));
         let mut row = crate::dict! {
             "id" => source.at("id")?.clone(), "quantity" => quantity, "record" => source.clone(),
             "resource_sha256" => selected.at("resource_sha256")?.clone(),

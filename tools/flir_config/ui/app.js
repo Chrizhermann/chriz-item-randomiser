@@ -2,20 +2,32 @@
 
 const $ = (id) => document.getElementById(id);
 const ui = Object.fromEntries([
-  "appShell", "gameContext", "savedSelect", "newButton", "presetButton", "profileName",
-  "saveButton", "copyButton", "validateButton", "prepareButton", "status", "statusSpinner",
-  "statusText", "statusElapsed", "validation",
-  "applySafetyNote", "applyDevelopmentNote", "itemsTab",
-  "enemiesTab", "searchLabel", "librarySearch", "searchSummary", "libraryResults",
-  "recipientFilterRow", "moreResults", "dirtyMark", "itemCount", "targetCount", "selectedItems",
-  "selectedTargets", "shopPercent", "workspacePath", "newDialog", "newForm", "newName", "cancelNew",
+  "appShell", "gameContext", "tourButton", "savedSelect", "newButton", "presetButton", "profileName",
+  "saveButton", "copyButton", "validateButton", "prepareButton", "prepareButtonLabel", "status", "statusSpinner",
+  "statusText", "statusElapsed", "validation", "applySafetyNote", "applyDevelopmentNote",
+  "quickSetupCard", "quickModeBadge", "quickPresetSelect", "quickItemsPool", "quickTargetsPool",
+  "quickScrolls", "quickScrollMinLevel", "quickMoreSpellShield", "quickTotscTome", "quickFlailHeads",
+  "quickKangaxx", "quickCursedDisguise", "quickUnrandomizedPercent", "quickLossPercent",
+  "quickUnavailableDetails", "quickUnavailableText",
+  "shopRulesCard", "shopPercent", "ruleEquipmentShop", "ruleEquipmentMax", "ruleWandsShop", "ruleWandsMax",
+  "ruleScrollsShop", "ruleScrollsMax", "ruleScrollMinTwo",
+  "poolSummaryCard", "summaryTotalCopies", "summaryTotalSlots", "summaryCatEquipment", "summaryCatWands",
+  "summaryCatScrolls", "summarySpreadBadge", "frequentItemsDetails", "frequentItemsList",
+  "itemsTab", "enemiesTab", "searchLabel", "librarySearch", "searchSummary", "libraryResults",
+  "recipientFilterRow", "moreResults", "selectionPanel", "dirtyMark", "selectedItemsSection",
+  "selectedTargetsSection", "itemCount", "targetCount", "selectedItems", "selectedTargets",
+  "selectionFilter", "partFilter", "tierFilter", "workspacePath",
+  "tourBackdrop", "tourHighlight", "tourCard", "tourStepCount", "tourTitle", "tourBody",
+  "tourSkip", "tourBack", "tourNext",
+  "newDialog", "newForm", "newName", "cancelNew",
   "presetDialog", "presetForm", "presetSelect", "presetItems", "presetTargets", "presetScrolls",
   "presetKangaxx", "presetFlailHeads", "presetTotscTome", "presetMoreSpellShield",
   "presetCursedDisguise", "presetLossMode", "presetLossPercent", "presetUnrandomizedPercent",
   "presetNote", "presetError", "presetFields", "presetProgress", "presetElapsed", "createPreset",
-  "cancelPreset", "tierDialog", "tierForm", "tierTitle", "tierPrompt",
-  "tierSelect", "cancelTier", "selectionFilter", "partFilter", "tierFilter"
+  "cancelPreset", "tierDialog", "tierForm", "tierTitle", "tierPrompt", "tierSelect", "cancelTier"
 ].map((id) => [id, $(id)]));
+
+const TOUR_STORAGE_KEY = "cir_tutorial_seen_v1";
 
 // The parts of the game, in game order: the names the editor shows and the full titles.
 const PART_NAMES = { bg1: "BG1", sod: "SoD", soa: "BG2", wk: "Watcher's Keep", tob: "ToB" };
@@ -23,14 +35,9 @@ const PART_TITLES = {
   bg1: "Baldur's Gate", sod: "Siege of Dragonspear", soa: "Shadows of Amn",
   wk: "Watcher's Keep", tob: "Throne of Bhaal"
 };
-// The part a preset table's tiers stand for where a record's place does not tell it.
 const TABLE_PARTS = { bg1: "bg1", sod: "sod", bg2: "soa" };
 const TABLE_ORDER = ["bg1", "sod", "bg2"];
 const TABLE_TITLES = { bg1: "Baldur's Gate", sod: "Siege of Dragonspear", bg2: "Baldur's Gate II" };
-// Readable names of Item Randomiser's tiers, per table and in this order: the
-// numbered tiers from the weakest items to the strongest, counted from 1 in each
-// table, then the spell scroll tiers, counted likewise, then the tiers of one
-// kind of item. Any other tier keeps its code.
 const TIER_NAMES = {
   bg1: [["24", "Tier 1", "weakest"], ["25", "Tier 2"], ["26", "Tier 3"], ["27", "Tier 4"], ["28", "Tier 5"],
     ["29", "Tier 6"], ["30", "Tier 7"], ["31", "Tier 8", "strongest"],
@@ -43,11 +50,20 @@ const TIER_NAMES = {
     ["s7", "Spell scrolls · Tier 4"], ["s8", "Spell scrolls · Tier 5"], ["s9", "Spell scrolls · Tier 6"],
     ["fa", "Flail of Ages heads"], ["ka", "Kangaxx items"]]
 };
-// Item types by the category number in their ITM file.
 const ITEM_TYPES = ["Miscellaneous", "Amulet", "Armor", "Belt", "Boots", "Arrows", "Bracers or gauntlets",
   "Headgear", "Key", "Potion", "Ring", "Scroll", "Shield", "Food", "Bullets", "Bow", "Dagger", "Mace", "Sling",
   "Small sword", "Large sword", "Hammer", "Morning star", "Flail", "Darts", "Axe", "Quarterstaff", "Crossbow",
   "Hand-to-hand weapon", "Spear", "Halberd", "Bolts", "Cloak or robe", "Gold", "Gem", "Wand"];
+
+const ICON_PATHS = {
+  equipment: { paths: [["M10 2.8 15.5 5v4.3c0 3.6-2.3 6.3-5.5 7.7-3.2-1.4-5.5-4.1-5.5-7.7V5L10 2.8Z", 1.6]], cls: "cat-equipment" },
+  wands: { paths: [["m4 16 8.5-8.5M14.5 2.5v3M13 4h3M16.5 8.5v2M15.5 9.5h2", 1.6]], cls: "cat-wands" },
+  scrolls: { paths: [["M5.5 4.5h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z", 1.5], ["M6.8 8.2h6.4M6.8 11.2h6.4M6.8 14h4.2", 1.5]], cls: "cat-scrolls" },
+  store: { paths: [["M3 7.5 4.3 3.5h11.4L17 7.5", 1.6], ["M3 7.5a2.3 2.3 0 0 0 4.6 0 2.3 2.3 0 0 0 4.8 0 2.3 2.3 0 0 0 4.6 0M4.5 9.8V16.5h11V9.8", 1.6]], cls: "" },
+  creature: { paths: [["M5.2 9.5a4.8 4.8 0 0 1 9.6 0v3.2c0 2.2-2.1 4.1-4.8 4.1s-4.8-1.9-4.8-4.1V9.5Z", 1.6], ["M5.2 8.2 3.5 5l2.8 1.5M14.8 8.2 16.5 5l-2.8 1.5", 1.6]], cls: "" },
+  container: { paths: [["M3.5 7.5h13v8.5h-13V7.5ZM4.5 4.5h11l1 3h-13l1-3ZM10 7.5v3.2", 1.6]], cls: "" },
+  special: { paths: [["m10 2.8 2 4.6 4.8.5-3.6 3.3 1 4.8-4.2-2.5L5.8 16l1-4.8L3.2 7.9 8 7.4l2-4.6Z", 1.6]], cls: "" }
+};
 
 let profile = null;
 let plan = null;
@@ -55,6 +71,7 @@ let selectedItems = new Map();
 let selectedTargets = new Map();
 let targetInputDrafts = new Map();
 let basePriceDrafts = new Map();
+let itemCopyDrafts = new Map();
 let shopPercentDraft = "120";
 let sourcePages = new Map();
 let sourceChoiceTouched = new Set();
@@ -62,19 +79,88 @@ let expandedItems = new Set();
 let activeTab = "items";
 let dirty = false;
 let busy = false;
-let verified = false;
 let applyEnabled = false;
 let generation = 0;
 let searchTimer = null;
+let rulesTimer = null;
+let quickPercentTimer = null;
 let recommendedPreset = null;
 let presetTemplates = null;
 let pendingItemTiers = new Map();
 let sourceParts = new Map();
 let filterTimer = null;
+let tourIndex = -1;
+
 const searches = {
   items: { query: "", records: [], total: 0, next: null, sequence: 0, loading: false, searched: false },
   enemies: { query: "", records: [], total: 0, next: null, sequence: 0, loading: false, searched: false }
 };
+
+function defaultPoolRules() {
+  return {
+    categories: {
+      equipment: { shop_mode: "1", max_copies: null },
+      wands: { shop_mode: "1", max_copies: null },
+      scrolls: { shop_mode: "1", max_copies: null, min_two_from_shops: true }
+    },
+    scroll_min_level: 1,
+    item_copies: {}
+  };
+}
+
+function currentPoolRules() {
+  const saved = plan?.pool_rules;
+  const base = defaultPoolRules();
+  if (!saved || typeof saved !== "object") return base;
+  for (const cat of ["equipment", "wands", "scrolls"]) {
+    const row = saved.categories?.[cat];
+    if (row && typeof row === "object") {
+      if (typeof row.shop_mode === "string") base.categories[cat].shop_mode = row.shop_mode;
+      base.categories[cat].max_copies = Number.isInteger(row.max_copies) ? row.max_copies : null;
+      if (cat === "scrolls" && typeof row.min_two_from_shops === "boolean") {
+        base.categories.scrolls.min_two_from_shops = row.min_two_from_shops;
+      }
+    }
+  }
+  if (Number.isInteger(saved.scroll_min_level)) base.scroll_min_level = saved.scroll_min_level;
+  if (saved.item_copies && typeof saved.item_copies === "object") {
+    base.item_copies = { ...saved.item_copies };
+  }
+  return base;
+}
+
+function itemCategory(category) {
+  if (category === 11) return "scrolls";
+  if (category === 35) return "wands";
+  return "equipment";
+}
+
+function svgIcon(kind) {
+  const spec = ICON_PATHS[kind] || ICON_PATHS.equipment;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", `ui-icon${spec.cls ? ` ${spec.cls}` : ""}`);
+  for (const [d, width] of spec.paths) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    p.setAttribute("stroke", "currentColor");
+    p.setAttribute("stroke-width", String(width));
+    p.setAttribute("stroke-linecap", "round");
+    p.setAttribute("stroke-linejoin", "round");
+    svg.append(p);
+  }
+  return svg;
+}
+
+function targetIconKind(kind) {
+  if (kind === "store") return "store";
+  if (kind === "special") return "special";
+  if (kind === "actor" || kind === "cre-template" || kind === "embedded-cre") return "creature";
+  return "container";
+}
 
 function node(tag, className, content) {
   const result = document.createElement(tag);
@@ -88,12 +174,18 @@ function setStatus(message, error = false) {
   ui.status.classList.toggle("error", error);
 }
 
-// Seconds since `started`, for a running action and its result.
 function seconds(started) {
   return Math.floor((Date.now() - started) / 1000);
 }
 
-// While an action runs, the status line shows a spinner and the seconds so far.
+function canPrepare() {
+  return !busy && Boolean(profile?.items?.length && plan?.targets?.length);
+}
+
+function refreshPrepareButton() {
+  ui.prepareButton.disabled = !canPrepare();
+}
+
 let statusTimer = null;
 let actionStarted = 0;
 function setBusy(value) {
@@ -105,24 +197,21 @@ function setBusy(value) {
   clearInterval(statusTimer);
   statusTimer = null;
   ui.statusElapsed.textContent = "";
+  refreshPrepareButton();
   if (!value) return;
   actionStarted = Date.now();
   statusTimer = setInterval(() => { ui.statusElapsed.textContent = `${seconds(actionStarted)} s`; }, 1000);
 }
 
-// " (12 s)" after an action that took a noticeable time.
 function took() {
   const elapsed = seconds(actionStarted);
   return elapsed >= 2 ? ` (${elapsed} s)` : "";
 }
 
-// A message as a sentence, so that more sentences can follow it.
 function sentence(text) {
   return /[.!?]$/.test(text) ? text : text + ".";
 }
 
-// A check's item copies and recipient slots, and what their balance means;
-// a check that could not build the campaign has none.
 function counts(result) {
   const units = result.reward_units, slots = result.target_capacity;
   if (result.valid !== true || !Number.isInteger(units) || !Number.isInteger(slots)) return "";
@@ -133,11 +222,10 @@ function counts(result) {
 
 function changed() {
   dirty = true;
-  verified = false;
-  ui.prepareButton.disabled = true;
   ui.dirtyMark.hidden = false;
   ui.validation.hidden = true;
-  setStatus("Unsaved changes. Save this draft when you are ready.");
+  refreshPrepareButton();
+  setStatus("Unsaved changes. Save this draft or apply it directly.");
 }
 
 function askDiscard() {
@@ -180,20 +268,19 @@ function acceptState(state, message, preserveSourceChoices = false) {
   selectedTargets = new Map((state.targets || []).map((row) => [row.id, row]));
   targetInputDrafts = new Map();
   basePriceDrafts = new Map();
+  itemCopyDrafts = new Map();
   shopPercentDraft = String(profile.shop_pricing?.percent ?? 120);
   sourcePages = new Map();
   sourceParts = new Map(Object.entries(state.source_parts || {}));
   if (!preserveSourceChoices) sourceChoiceTouched = new Set();
-  expandedItems = new Set();
+  const keptExpanded = preserveSourceChoices
+    ? [...expandedItems].filter((id) => state.profile.items.includes(id))
+    : [];
+  expandedItems = new Set(keptExpanded);
   pendingItemTiers = new Map();
   dirty = false;
-  verified = false;
   applyEnabled = state.apply_enabled === true;
-  ui.prepareButton.disabled = true;
-  ui.prepareButton.textContent = applyEnabled ? "Apply for next game" : "Prepare test settings";
-  // Applying to the game is the editor's main action where it can.
-  ui.prepareButton.classList.toggle("primary", applyEnabled);
-  ui.prepareButton.classList.toggle("secondary", !applyEnabled);
+  ui.prepareButtonLabel.textContent = applyEnabled ? "Apply for next game" : "Prepare test settings";
   ui.applySafetyNote.hidden = !applyEnabled;
   ui.applyDevelopmentNote.hidden = !applyEnabled;
   ui.dirtyMark.hidden = true;
@@ -205,14 +292,20 @@ function acceptState(state, message, preserveSourceChoices = false) {
   const count = Number.isInteger(catalogue.item_count) ? `${catalogue.item_count.toLocaleString()} scanned items` : "Scanned items";
   ui.gameContext.textContent = [catalogue.game_name, catalogue.language, count].filter(Boolean).join(" · ");
   renderSaved(state.saved || []);
+  syncQuickSetupUI();
+  renderPoolSummary();
   renderSelected();
   renderResults();
+  refreshPrepareButton();
+  for (const id of expandedItems) {
+    if (!sourcePages.has(id)) fetchSources(id);
+  }
   setStatus(message);
 }
 
 function renderSaved(saved) {
   ui.savedSelect.replaceChildren();
-  ui.savedSelect.add(new Option("Choose a saved configuration", ""));
+  ui.savedSelect.add(new Option("Saved configurations…", ""));
   for (const row of saved) ui.savedSelect.add(new Option(row.name, row.id));
   ui.savedSelect.value = saved.some((row) => row.id === profile.id) ? profile.id : "";
 }
@@ -243,6 +336,256 @@ function tierRules() {
   return plan?.randomization || null;
 }
 
+function registrationMap() {
+  return new Map((plan?.registrations || []).map((row) => [row.id, row]));
+}
+
+function itemCopyCounts(item, regs = registrationMap(), rules = currentPoolRules()) {
+  const entry = sourceEntry(item);
+  if (!entry) return { raw: 0, effective: 0, capped: false, override: null };
+  let raw = 0;
+  if (entry.policy === "add") {
+    raw = Number.isInteger(entry.copies) ? entry.copies : 0;
+  } else {
+    const sq = plan.source_quantities || {};
+    for (const sid of entry.source_ids || []) raw += Number.isInteger(sq[sid]) ? sq[sid] : 1;
+    for (const rid of entry.registration_ids || []) raw += regs.get(rid)?.copies ?? 1;
+  }
+  const cap = plan.randomization?.item_caps?.[item];
+  const effective = Number.isInteger(cap) ? Math.min(raw, cap) : raw;
+  const override = Number.isInteger(rules.item_copies?.[item]) ? rules.item_copies[item] : null;
+  return { raw, effective, capped: Number.isInteger(cap) && cap < raw, override };
+}
+
+function renderPoolSummary() {
+  if (!profile || !plan) return;
+  const regs = registrationMap();
+  const rules = currentPoolRules();
+  const catStats = {
+    equipment: { label: "Equipment", items: 0, copies: 0 },
+    wands: { label: "Wands", items: 0, copies: 0 },
+    scrolls: { label: "Scrolls", items: 0, copies: 0 }
+  };
+  let totalCopies = 0;
+  const itemCounts = [];
+  for (const item of profile.items) {
+    const data = getItem(item);
+    const cat = itemCategory(data.category);
+    const info = itemCopyCounts(item, regs, rules);
+    totalCopies += info.effective;
+    catStats[cat].items += 1;
+    catStats[cat].copies += info.effective;
+    itemCounts.push({ item, name: data.name || item, cat, copies: info.effective, info });
+  }
+  const totalSlots = (plan.targets || []).reduce((sum, row) => sum + (Number.isInteger(row.capacity) ? row.capacity : 0), 0);
+  ui.summaryTotalCopies.textContent = totalCopies.toLocaleString();
+  ui.summaryTotalSlots.textContent = totalSlots.toLocaleString();
+
+  for (const [cat, el] of [
+    ["equipment", ui.summaryCatEquipment],
+    ["wands", ui.summaryCatWands],
+    ["scrolls", ui.summaryCatScrolls]
+  ]) {
+    const st = catStats[cat];
+    el.replaceChildren(svgIcon(cat), node("span", "", `${st.label}: ${st.items.toLocaleString()} (${st.copies.toLocaleString()} copies)`));
+  }
+
+  ui.summarySpreadBadge.hidden = !(plan.randomization?.spread_duplicates === true || profile.items.length > 0);
+  const topFrequent = itemCounts
+    .filter((row) => row.copies > 1)
+    .sort((a, b) => b.copies - a.copies || a.name.localeCompare(b.name))
+    .slice(0, 14);
+  ui.frequentItemsList.replaceChildren();
+  if (!topFrequent.length) {
+    ui.frequentItemsList.append(node("span", "small-note", "All randomized items appear at most once in this run."));
+  } else {
+    for (const row of topFrequent) {
+      const chip = node("button", "freq-chip");
+      chip.type = "button";
+      chip.title = `Inspect ${row.name} (${row.item})`;
+      chip.append(svgIcon(row.cat), node("span", "", `${row.name} ×${row.copies}`));
+      chip.addEventListener("click", () => focusSelectedItem(row.item));
+      ui.frequentItemsList.append(chip);
+    }
+  }
+}
+
+function focusSelectedItem(item) {
+  ui.selectionFilter.value = item;
+  ui.partFilter.value = "";
+  ui.tierFilter.value = "";
+  expandedItems.add(item);
+  openSection(ui.selectedItems);
+  renderSelected();
+  const details = ui.selectedItems.querySelector(`[data-item-resref="${CSS.escape(item)}"]`);
+  if (details) {
+    details.open = true;
+    if (!sourcePages.has(item)) fetchSources(item);
+    details.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+function syncQuickSetupUI() {
+  if (!profile || !plan) return;
+  const templates = presetTemplates || [];
+  ui.quickPresetSelect.replaceChildren();
+  if (!templates.length) {
+    ui.quickPresetSelect.add(new Option("No game preset needed (custom)", ""));
+    ui.quickPresetSelect.disabled = true;
+  } else {
+    ui.quickPresetSelect.disabled = false;
+    if (!plan.original_template_id) ui.quickPresetSelect.add(new Option("Choose a preset to load…", ""));
+    for (const row of templates) ui.quickPresetSelect.add(new Option(row.name, row.id));
+  }
+
+  const isPreset = Boolean(plan.original_template_id);
+  const fallbackPreset = recommendedPreset || templates[0];
+  ui.quickModeBadge.textContent = isPreset ? "Preset active" : "Custom draft";
+  ui.quickModeBadge.classList.toggle("preset-active", isPreset);
+  ui.quickPresetSelect.value = isPreset ? plan.original_template_id : (fallbackPreset?.id || "");
+  if (!isPreset && templates.length) ui.quickPresetSelect.value = "";
+
+  const choices = plan.original_choices || {};
+  ui.quickItemsPool.value = choices.items === "standard" ? "standard" : "extended";
+  ui.quickTargetsPool.value = choices.targets === "standard" ? "standard" : "extended";
+
+  const opts = plan.original_options || recommendedPreset?.options || {};
+  const unavailable = recommendedPreset?.unavailable || {};
+  const optionBindings = [
+    ["scrolls", ui.quickScrolls],
+    ["more_spell_shield", ui.quickMoreSpellShield],
+    ["totsc_tome", ui.quickTotscTome],
+    ["flail_heads", ui.quickFlailHeads],
+    ["kangaxx", ui.quickKangaxx],
+    ["cursed_disguise", ui.quickCursedDisguise]
+  ];
+  for (const [key, box] of optionBindings) {
+    const blocked = key in unavailable;
+    box.disabled = blocked || !templates.length;
+    box.checked = blocked ? false : Boolean(opts[key]);
+    if (box.parentElement) box.parentElement.style.display = blocked ? "none" : "";
+  }
+  const unavailableReasons = Object.values(unavailable).map((r) => sentence(r)).join(" ");
+  ui.quickUnavailableText.textContent = unavailableReasons;
+  ui.quickUnavailableDetails.hidden = !unavailableReasons;
+
+  ui.quickUnrandomizedPercent.value = String(opts.unrandomized_percent ?? 0);
+  ui.quickLossPercent.value = opts.loss_mode === "some" ? String(opts.loss_percent ?? 0) : "0";
+  ui.quickUnrandomizedPercent.disabled = !templates.length;
+  ui.quickLossPercent.disabled = !templates.length;
+
+  const rules = currentPoolRules();
+  ui.quickScrollMinLevel.value = String(rules.scroll_min_level);
+  ui.quickScrollMinLevel.disabled = isPreset ? !ui.quickScrolls.checked : false;
+
+  ui.ruleEquipmentShop.value = rules.categories.equipment.shop_mode;
+  ui.ruleEquipmentMax.value = rules.categories.equipment.max_copies === null ? "" : String(rules.categories.equipment.max_copies);
+  ui.ruleWandsShop.value = rules.categories.wands.shop_mode;
+  ui.ruleWandsMax.value = rules.categories.wands.max_copies === null ? "" : String(rules.categories.wands.max_copies);
+  ui.ruleScrollsShop.value = rules.categories.scrolls.shop_mode;
+  ui.ruleScrollsMax.value = rules.categories.scrolls.max_copies === null ? "" : String(rules.categories.scrolls.max_copies);
+  ui.ruleScrollMinTwo.checked = Boolean(rules.categories.scrolls.min_two_from_shops);
+  ui.ruleScrollMinTwo.disabled = rules.categories.scrolls.shop_mode !== "1";
+}
+
+function readPoolRulesFromControls() {
+  const base = currentPoolRules();
+  const parseMax = (input, label) => {
+    const raw = input.value.trim();
+    if (!raw) return null;
+    if (!wholeNumber(raw, 1, 99)) throw new Error(`${label} max copies must be a whole number from 1 to 99 (or blank for no limit).`);
+    return Number(raw);
+  };
+  base.categories.equipment.shop_mode = ui.ruleEquipmentShop.value;
+  base.categories.equipment.max_copies = parseMax(ui.ruleEquipmentMax, "Equipment");
+  base.categories.wands.shop_mode = ui.ruleWandsShop.value;
+  base.categories.wands.max_copies = parseMax(ui.ruleWandsMax, "Wands");
+  base.categories.scrolls.shop_mode = ui.ruleScrollsShop.value;
+  base.categories.scrolls.max_copies = parseMax(ui.ruleScrollsMax, "Spell scrolls");
+  base.categories.scrolls.min_two_from_shops = ui.ruleScrollMinTwo.checked;
+  base.scroll_min_level = Number(ui.quickScrollMinLevel.value || "1");
+  return base;
+}
+
+function syncProfileInputsToModel() {
+  if (!profile) return;
+  if (ui.profileName.value.trim()) profile.name = ui.profileName.value.trim();
+  if (ui.shopPercent.validity.valid && wholeNumber(ui.shopPercent.value, 0, 4294967295)) {
+    shopPricing().percent = Number(ui.shopPercent.value);
+  }
+}
+
+async function applyPoolRulesToServer(nextRules, message = "Pool and shop rules applied.") {
+  if (!profile || !plan || busy) return;
+  if (!profile.items.length || !plan.targets.length) {
+    plan.pool_rules = nextRules;
+    syncQuickSetupUI();
+    renderPoolSummary();
+    changed();
+    return;
+  }
+  syncProfileInputsToModel();
+  await perform(async () => {
+    const state = await post("/api/rules", { profile, plan, pool_rules: nextRules });
+    acceptState(state, `${message}${took()}`, true);
+  }, "Updating shop stock and copy rules…");
+}
+
+function readQuickOptions() {
+  const unrand = Number(ui.quickUnrandomizedPercent.value || "0");
+  const loss = Number(ui.quickLossPercent.value || "0");
+  if (!wholeNumber(String(ui.quickUnrandomizedPercent.value || "0"), 0, 100)
+      || !wholeNumber(String(ui.quickLossPercent.value || "0"), 0, 100)) {
+    throw new Error("Percentages must be whole numbers from 0 to 100.");
+  }
+  const unavailable = recommendedPreset?.unavailable || {};
+  const opt = (key, box) => (key in unavailable ? false : Boolean(box.checked));
+  return {
+    scrolls: opt("scrolls", ui.quickScrolls),
+    kangaxx: opt("kangaxx", ui.quickKangaxx),
+    flail_heads: opt("flail_heads", ui.quickFlailHeads),
+    totsc_tome: opt("totsc_tome", ui.quickTotscTome),
+    more_spell_shield: opt("more_spell_shield", ui.quickMoreSpellShield),
+    cursed_disguise: opt("cursed_disguise", ui.quickCursedDisguise),
+    loss_mode: loss > 0 ? "some" : "none",
+    loss_percent: loss,
+    unrandomized_percent: unrand
+  };
+}
+
+async function rebuildQuickPreset() {
+  const id = ui.quickPresetSelect.value || recommendedPreset?.id || presetTemplates?.[0]?.id;
+  if (!id || busy) return;
+  if (!plan?.original_template_id && (profile?.items?.length || plan?.targets?.length) && !askDiscard()) {
+    syncQuickSetupUI();
+    return;
+  }
+  let options;
+  try {
+    options = readQuickOptions();
+  } catch (error) {
+    recordError(error);
+    syncQuickSetupUI();
+    return;
+  }
+  syncProfileInputsToModel();
+  await perform(async () => {
+    const state = await post("/api/template", {
+      id,
+      items: ui.quickItemsPool.value,
+      targets: ui.quickTargetsPool.value,
+      options,
+      pool_rules: currentPoolRules(),
+      preserve_id: profile?.id,
+      preserve_name: ui.profileName.value.trim() || profile?.name,
+      shop_pricing: profile?.shop_pricing
+    });
+    const leftOut = (state.left_out || []).map((r) => " " + r + ".").join("");
+    const absentMods = (state.absent_mods || []).map((r) => " " + r + ".").join("");
+    acceptState(state, `Preset settings updated${took()}.` + (leftOut ? " Kept in place:" + leftOut : "") + absentMods);
+  }, "Applying preset and pool rules…");
+}
+
 function namedTiers() {
   const rules = tierRules();
   if (!rules) return [];
@@ -257,7 +600,6 @@ function itemType(category) {
   return Number.isInteger(category) ? ITEM_TYPES[category] || `Category ${category}` : "";
 }
 
-// "bg2:12" is tier 12 of the BG2 tables.
 function tierCode(tier) {
   return tier.slice(tier.indexOf(":") + 1);
 }
@@ -267,12 +609,10 @@ function tierTable(tier) {
   return colon > 0 ? tier.slice(0, colon) : "";
 }
 
-// The tier's place among its table's named tiers, -1 when it has no name.
 function tierIndex(tier) {
   return (TIER_NAMES[tierTable(tier)] || []).findIndex(([code]) => code === tierCode(tier));
 }
 
-// The tier's name in its table ("Tier 3"); <noted> adds its note ("Tier 1 · weakest").
 function tierLabel(tier, noted = false) {
   const named = (TIER_NAMES[tierTable(tier)] || [])[tierIndex(tier)];
   if (!named) return `Tier ${tierCode(tier)}`;
@@ -284,8 +624,6 @@ function tierName(tier) {
   return `${table ? `${table} · ` : ""}${tierLabel(tier)}`;
 }
 
-// Tables in game order, then their tiers: the named ones in the order of their
-// names, then the others, numbered ones by number.
 function compareTiers(a, b) {
   const rank = (tier) => {
     const index = TABLE_ORDER.indexOf(tierTable(tier));
@@ -298,7 +636,6 @@ function compareTiers(a, b) {
   return rank(a) - rank(b) || named(a) - named(b) || a.localeCompare(b, undefined, { numeric: true });
 }
 
-// Options for <tiers>, in order, grouped by the game their table stands for.
 function tierOptions(tiers) {
   const groups = [];
   for (const tier of tiers) {
@@ -317,34 +654,27 @@ function partNames(parts) {
   return (parts || []).map((part) => PART_NAMES[part] || part).join(", ");
 }
 
-// A recipient's name, marked when it is one of Item Randomiser's special places
-// and when its item may not show up.
 function recipientName(text, record) {
-  const name = node("div", "record-name", text);
+  const name = node("div", "record-name");
+  name.append(svgIcon(targetIconKind(record.kind)), " ", text);
   if (record.kind === "special") name.append(" ", node("span", "special-badge", record.kind_label || "Special place"));
   if (record.hint) name.append(" ", node("span", "hint-badge", record.hint.label));
   return name;
 }
 
-// Why a recipient's item may not show up, under its other details.
 function hintNote(record) {
   return record.hint ? node("div", "record-detail hint-note", record.hint.note) : null;
 }
 
-// A recipient's kind for its detail line, which the special places' mark already shows.
 function recipientKind(record) {
   return record.kind === "special" ? "" : record.kind_label || record.kind || "";
 }
 
-// A special place is chosen also as another row there (Boss Loot's Aldeth).
 function targetChosen(row) {
   return plan.targets.some((target) => target.id === row.id
     || (row.place && getTarget(target.id).place === row.place));
 }
 
-// One chip per game part and tier of [parts, tier] pairs (a chosen record, or a
-// reward slot), with how many pairs it stands for. A record whose place does not
-// tell its part takes the part of its tier's table.
 function chipsOf(pairs) {
   const chips = new Map();
   for (const [parts, slotTier] of pairs) {
@@ -400,8 +730,6 @@ function chipText(chips) {
     chip.tier ? tierLabel(chip.tier) : ""].filter(Boolean).join(" ")).join(" ");
 }
 
-// The selected items and recipients start closed; a search in them, a new
-// record or an entry to correct opens their section.
 function openSection(list) {
   list.closest("details").open = true;
 }
@@ -411,7 +739,6 @@ function filterSelection() {
   renderSelected();
 }
 
-// The filter over this configuration's lists; null when it shows everything.
 function listFilter() {
   const terms = ui.selectionFilter.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const part = ui.partFilter.value;
@@ -428,8 +755,6 @@ function textMatches(filter, text) {
   return filter.terms.every((term) => haystack.includes(term));
 }
 
-// Keeps the filter's choices to the game parts and tiers this configuration has
-// (and the current choice), rebuilding them only when that set changes.
 function updateFilterOptions(chips) {
   const order = Object.keys(PART_NAMES);
   const parts = new Set(chips.map((chip) => chip.part).filter(Boolean));
@@ -448,7 +773,6 @@ function updateFilterOptions(chips) {
   ui.tierFilter.value = tier;
 }
 
-// <suggested> is chosen first when the preset has it (a special place's own tier).
 function chooseTier(prompt, suggested = "") {
   const tiers = namedTiers();
   if (!tiers.length) {
@@ -483,8 +807,8 @@ function pruneSourceRules(ids) {
     if (rules) delete rules.sources[id];
     if (rules?.row_filters) delete rules.row_filters.sources[id];
     if (plan.replacements) delete plan.replacements[id];
+    if (plan.source_quantities) delete plan.source_quantities[id];
   }
-  // A source that no longer moves keeps Item Randomiser's second copies of its item.
   if (plan.duplicates) {
     plan.duplicates = plan.duplicates.filter((row) => !ids.includes(row.source_id));
     if (!plan.duplicates.length) delete plan.duplicates;
@@ -501,7 +825,14 @@ function renderSelected() {
   ui.selectedItems.replaceChildren();
   ui.selectedTargets.replaceChildren();
   const filter = listFilter();
-  const itemRows = profile.items.map((item) => ({ item, data: getItem(item), chips: itemChips(item) }));
+  const regs = registrationMap();
+  const rules = currentPoolRules();
+  const itemRows = profile.items.map((item) => ({
+    item,
+    data: getItem(item),
+    chips: itemChips(item),
+    copies: itemCopyCounts(item, regs, rules)
+  }));
   const targetRows = plan.targets.map((target) => {
     const pairs = slotPairs(target);
     return { target, data: getTarget(target.id), pairs, chips: chipsOf(pairs) };
@@ -514,8 +845,6 @@ function renderSelected() {
   ui.itemCount.textContent = filter ? `${shownItems.length} of ${itemTotal}` : itemTotal;
   const slots = plan.targets.reduce((sum, row) => sum + (Number.isInteger(row.capacity) ? row.capacity : 0), 0);
   const slotTotal = `${slots} ${slots === 1 ? "slot" : "slots"}`;
-  // A reward slot matches when its recipient matches the words and its own game
-  // part and tier match the choices.
   let shownSlots = 0;
   const shownTargets = targetRows.filter(({ target, data, pairs, chips }) => {
     if (!filter) return true;
@@ -532,17 +861,72 @@ function renderSelected() {
   ui.targetCount.textContent = filter ? `${shownSlots} of ${slotTotal}` : slotTotal;
   if (!profile.items.length) ui.selectedItems.append(node("p", "empty", "No items selected. Search the library to add one."));
   else if (!shownItems.length) ui.selectedItems.append(node("p", "empty", "No selected item matches this search."));
-  for (const { item, data, chips } of shownItems) {
+
+  for (const { item, data, chips, copies } of shownItems) {
     const details = node("details", "chosen-row");
+    details.dataset.itemResref = item;
     details.open = expandedItems.has(item);
     const summary = node("summary");
+    const cat = itemCategory(data.category);
     const title = node("span", "chosen-main");
-    title.append(node("span", "record-name", data.name || item),
-      node("span", "record-detail", [item, itemType(data.category)].filter(Boolean).join(" · ")));
+    const nameLine = node("span", "record-name");
+    nameLine.append(svgIcon(cat), " ", data.name || item);
+    const copyLabel = copies.override !== null
+      ? `×${copies.effective} override`
+      : copies.capped
+        ? `×${copies.effective} capped`
+        : `×${copies.effective}`;
+    const pillClass = copies.override !== null ? "copy-pill is-override" : copies.capped ? "copy-pill is-capped" : "copy-pill";
+    title.append(nameLine, node("span", "record-detail", [item, itemType(data.category)].filter(Boolean).join(" · ")));
     if (chips.length) title.append(chipList(chips, false));
-    summary.append(title);
+    summary.append(title, node("span", pillClass, copyLabel));
     details.append(summary);
+
     const body = node("div", "chosen-body");
+    const overrideRow = node("div", "item-override-row");
+    const ovLabel = node("label", "", "Copies in run");
+    const ovInput = node("input");
+    ovInput.type = "number";
+    ovInput.min = "1";
+    ovInput.max = "99";
+    ovInput.step = "1";
+    ovInput.inputMode = "numeric";
+    ovInput.id = `copy-override-${item}`;
+    ovLabel.htmlFor = ovInput.id;
+    ovInput.placeholder = `Auto (×${copies.effective})`;
+    ovInput.value = itemCopyDrafts.has(item) ? itemCopyDrafts.get(item) : (copies.override !== null ? String(copies.override) : "");
+    ovInput.setAttribute("aria-label", `Exact copy count override for ${data.name || item}`);
+    ovInput.addEventListener("input", () => {
+      itemCopyDrafts.set(item, ovInput.value);
+    });
+    const ovApply = node("button", "button secondary", "Set copies");
+    ovApply.type = "button";
+    ovApply.addEventListener("click", () => {
+      const val = ovInput.value.trim();
+      const nextRules = currentPoolRules();
+      if (!val) {
+        delete nextRules.item_copies[item];
+      } else if (!wholeNumber(val, 1, 99)) {
+        setStatus("Per-item copy count must be a whole number from 1 to 99.", true);
+        return;
+      } else {
+        nextRules.item_copies[item] = Number(val);
+      }
+      applyPoolRulesToServer(nextRules, `Updated copy count for ${data.name || item}.`);
+    });
+    overrideRow.append(ovLabel, ovInput, ovApply);
+    if (copies.override !== null) {
+      const ovReset = node("button", "text-button", "Use rule default");
+      ovReset.type = "button";
+      ovReset.addEventListener("click", () => {
+        const nextRules = currentPoolRules();
+        delete nextRules.item_copies[item];
+        applyPoolRulesToServer(nextRules, `Reset ${data.name || item} to rule default.`);
+      });
+      overrideRow.append(ovReset);
+    }
+    body.append(overrideRow);
+
     const basePrice = node("div", "base-price-row");
     const priceLabel = node("label", "", "Optional base price (gold)");
     const priceInput = node("input");
@@ -574,7 +958,7 @@ function renderSelected() {
       : "Leave blank to use the catalog base price.");
     basePrice.append(priceLabel, priceInput, priceHint);
     body.append(basePrice);
-    renderSourcePicker(item, body);
+    renderSourcePicker(item, body, regs);
     const actions = node("div", "chosen-actions");
     const remove = node("button", "text-button remove", "Remove item");
     remove.type = "button";
@@ -593,6 +977,7 @@ function renderSelected() {
     });
     ui.selectedItems.append(details);
   }
+
   if (!plan.targets.length) ui.selectedTargets.append(node("p", "empty", "No recipients selected. Search Recipients to add reward slots."));
   else if (!shownTargets.length) ui.selectedTargets.append(node("p", "empty", "No recipient matches this search."));
   for (const { target, data, chips } of shownTargets) {
@@ -662,6 +1047,7 @@ function renderSelected() {
       const registration = (plan.target_registrations || []).find((row) => row.id === target.id);
       if (registration) registration.capacity = next;
       targetInputDrafts.delete(target.id);
+      renderPoolSummary();
       changed();
       renderSelected();
     });
@@ -671,35 +1057,41 @@ function renderSelected() {
   }
 }
 
-function renderSourcePicker(item, body) {
+function renderSourcePicker(item, body, regs = registrationMap()) {
   const entry = sourceEntry(item);
   const ids = [...(entry?.source_ids || []), ...(entry?.registration_ids || [])];
   const authoredRegistrations = (plan.registrations || []).filter((row) =>
-    row.item === item && row.adapter_id === "original-source-v1" && ids.includes(row.id));
+    row.item === item && (row.adapter_id === "original-source-v1" || row.adapter_id === "virtual-stock-v1") && ids.includes(row.id));
   const selection = ids.length
-    ? `${ids.length} ${ids.length === 1 ? "original" : "originals"} selected`
+    ? `${ids.length} ${ids.length === 1 ? "source" : "sources"} selected`
     : "No originals selected. Choose one or more records below.";
   body.append(node("p", `source-selection${ids.length ? "" : " missing"}`, selection));
-  body.append(node("p", "source-note", "Each checked record moves its existing copies; a shop record moves its full finite stock. Check this draft to confirm current runtime support."));
+  body.append(node("p", "source-note", "Shop records follow your Shop Stock & Copy rules (removing shop stock while putting your chosen copy count into the pool)."));
+
   for (const registration of authoredRegistrations) {
+    const isVirtual = registration.adapter_id === "virtual-stock-v1";
     const authored = registration.authored || {};
     const label = node("label", "source-option");
     const checkbox = node("input");
     checkbox.type = "checkbox";
     checkbox.checked = true;
-    checkbox.setAttribute("aria-label", `Keep original source ${authored.source || registration.id}`);
+    checkbox.setAttribute("aria-label", `Keep source ${authored.source || registration.id}`);
     checkbox.addEventListener("change", () => setSourceSelected(item, registration.id, checkbox.checked));
     const text = node("span");
     const where = partNames(sourceParts.get(registration.id));
-    text.append(node("span", "record-name", authored.source || registration.id),
-      node("span", "record-detail", [authored.tier ? tierName(`${authored.campaign || ""}:${authored.tier}`) : "Original",
-        where, authored.source_ref || registration.id].filter(Boolean).join(" · ")));
+    const copyTag = registration.copies > 1 ? ` · ×${registration.copies}` : "";
+    const detail = isVirtual
+      ? `${registration.selector}${copyTag}`
+      : [authored.tier ? tierName(`${authored.campaign || ""}:${authored.tier}`) : "Original",
+        where, authored.source_ref || registration.id].filter(Boolean).join(" · ") + copyTag;
+    text.append(node("span", "record-name", isVirtual ? `Extra copies (${registration.copies})` : (authored.source || registration.id)),
+      node("span", "record-detail", detail));
     label.append(checkbox, text);
     body.append(label);
   }
   const page = sourcePages.get(item);
   if (!page || (page.loading && !page.records.length)) {
-    body.append(node("p", "small-note", "Loading original records…"));
+    body.append(node("p", "small-note", "Loading physical records…"));
     return;
   }
   if (page.error) {
@@ -717,7 +1109,8 @@ function renderSourcePicker(item, body) {
     return;
   }
   const group = node("fieldset", "source-list");
-  group.append(node("legend", "", "Exact originals"));
+  group.append(node("legend", "", "Physical world & shop records"));
+  const sq = plan.source_quantities || {};
   for (const source of page.records) {
     const label = node("label", "source-option");
     const checkbox = node("input");
@@ -726,9 +1119,12 @@ function renderSourcePicker(item, body) {
     checkbox.checked = ids.includes(source.id);
     checkbox.addEventListener("change", () => setSourceSelected(item, source.id, checkbox.checked));
     const text = node("span");
+    const usedQty = ids.includes(source.id) ? (Number.isInteger(sq[source.id]) ? sq[source.id] : 1) : source.quantity;
     const stock = source.concerns?.includes("infinite-stock")
       ? "infinite stock"
-      : `${source.quantity.toLocaleString()} ${source.quantity === 1 ? "copy" : "copies"}`;
+      : source.kind === "store" && Number.isInteger(source.stock)
+        ? `${usedQty} of ${source.stock} shop stock randomized`
+        : `${source.quantity.toLocaleString()} ${source.quantity === 1 ? "copy" : "copies"}`;
     const where = partNames(source.parts);
     text.append(node("span", "record-name", source.label || source.id),
       node("span", "record-detail", `${source.id}${source.kind_label || source.kind ? ` · ${source.kind_label || source.kind}` : ""}${where ? ` · ${where}` : ""} · ${stock}`));
@@ -824,6 +1220,7 @@ async function setSourceSelected(item, id, selected, automatic = false) {
     plan.registrations = plan.registrations.filter((row) => row.id !== id);
     if (selected) plan.registrations.push(registration);
   }
+  renderPoolSummary();
   changed();
   renderSelected();
 }
@@ -845,6 +1242,7 @@ async function addItem(row) {
   selectedItems.set(row.resref, row);
   expandedItems.add(row.resref);
   openSection(ui.selectedItems);
+  renderPoolSummary();
   changed();
   renderSelected();
   renderResults();
@@ -856,12 +1254,16 @@ function removeItem(item) {
   if (entry) pruneSourceRules([...(entry.source_ids || []), ...(entry.registration_ids || [])]);
   profile.items = profile.items.filter((id) => id !== item);
   if (profile.shop_pricing) delete profile.shop_pricing.base_prices[item];
+  if (plan.pool_rules?.item_copies) delete plan.pool_rules.item_copies[item];
+  if (plan.randomization?.item_caps) delete plan.randomization.item_caps[item];
   basePriceDrafts.delete(item);
+  itemCopyDrafts.delete(item);
   plan.sources = plan.sources.filter((row) => row.item !== item);
   plan.registrations = plan.registrations.filter((row) => row.item !== item);
   sourcePages.delete(item);
   expandedItems.delete(item);
   pendingItemTiers.delete(item);
+  renderPoolSummary();
   changed();
   renderSelected();
   renderResults();
@@ -880,7 +1282,6 @@ async function addTarget(row) {
     if (rules.row_filters) rules.row_filters.targets[row.id] = { chance: 100, group: "" };
   }
   if (row.registration) {
-    // A special place: its row of Item Randomiser's lists, as this game delivers it.
     plan.target_registrations = [...(plan.target_registrations || []), structuredClone(row.registration)]
       .sort((a, b) => a.id.localeCompare(b.id));
   }
@@ -888,6 +1289,7 @@ async function addTarget(row) {
   plan.targets.sort((a, b) => a.id.localeCompare(b.id));
   selectedTargets.set(row.id, row);
   openSection(ui.selectedTargets);
+  renderPoolSummary();
   changed();
   renderSelected();
   renderResults();
@@ -903,10 +1305,10 @@ function removeTarget(id) {
   plan.targets = plan.targets.filter((row) => row.id !== id);
   if (plan.target_registrations) {
     plan.target_registrations = plan.target_registrations.filter((row) => row.id !== id);
-    // A draft that is no preset has original recipients only for its special places.
     if (!plan.target_registrations.length && !("original_template_id" in plan)) delete plan.target_registrations;
   }
   targetInputDrafts.delete(id);
+  renderPoolSummary();
   changed();
   renderSelected();
   renderResults();
@@ -916,8 +1318,6 @@ function selectedRecipientKinds() {
   return [...ui.recipientFilterRow.querySelectorAll("input:checked")].map((input) => input.value);
 }
 
-// Whether a tab has something to search: words, or, with only the special
-// places chosen, all of them (they are few).
 function searchable(tab) {
   if (searches[tab].query.trim()) return true;
   const kinds = tab === "enemies" ? selectedRecipientKinds() : [];
@@ -954,8 +1354,13 @@ function renderResults() {
     const result = node("div", "result-row");
     const main = node("div", "result-main");
     const kind = isItem ? itemType(row.category) : [recipientKind(row), partNames(row.parts)].filter(Boolean).join(" · ");
-    main.append(isItem ? node("div", "record-name", row.name || id) : recipientName(row.label || id, row),
-      node("div", "record-detail", `${id}${kind ? ` · ${kind}` : ""}`));
+    if (isItem) {
+      const nameDiv = node("div", "record-name");
+      nameDiv.append(svgIcon(itemCategory(row.category)), " ", row.name || id);
+      main.append(nameDiv, node("div", "record-detail", `${id}${kind ? ` · ${kind}` : ""}`));
+    } else {
+      main.append(recipientName(row.label || id, row), node("div", "record-detail", `${id}${kind ? ` · ${kind}` : ""}`));
+    }
     if (row.note) main.append(node("div", row.kind === "special" ? "record-detail special-note" : "record-detail", row.note));
     if (!isItem && row.hint) main.append(hintNote(row));
     const button = node("button", "button secondary", chosen ? "Added" : "Add");
@@ -989,8 +1394,6 @@ async function searchPage(tab, append = false) {
     if (tab === "items") {
       result = await request(`/api/items?${params}`);
     } else {
-      // Each kind has its own complete search page, so mixed filters retain
-      // accurate totals and cannot hide matches behind excluded result types.
       const every = kinds.length === ui.recipientFilterRow.querySelectorAll("input").length;
       const pages = await Promise.all((every ? ["all"] : kinds)
         .map((kind) => request(`/api/targets?${params}&kind=${kind}`)));
@@ -1077,10 +1480,88 @@ async function perform(action, busyMessage) {
   finally { setBusy(false); }
 }
 
-// The preset dialog covers the page's status line, so it shows its own progress
-// and stays open until the draft is built.
+// Interactive 5-step Guided Tutorial ("Quick tour")
+const TOUR_STEPS = [
+  {
+    target: () => ui.quickSetupCard,
+    title: "1. Recommended Extended Preset",
+    body: "CIR starts ready with the recommended Extended item & recipient pools for your game. Adjust campaign options, spell scroll toggle, or percentages right here."
+  },
+  {
+    target: () => ui.shopRulesCard,
+    title: "2. Tame Shop Stacks & Copy Limits",
+    body: "By default each shop row contributes 1 copy (and single-shop 2+ scrolls keep 2 copies) with no arbitrary global caps. Customize shop stock, minimum scroll spell level, or max copies anytime."
+  },
+  {
+    target: () => ui.poolSummaryCard,
+    title: "3. Spoiler-Free Pool Overview",
+    body: "Verify item counts per category, active anti-clumping, and most frequent multi-copy items without seeing where anything drops. Click any frequent chip to jump straight to that item."
+  },
+  {
+    target: () => ui.selectionPanel,
+    title: "4. Optional Per-Item Fine-Tuning",
+    body: "Most players are already good to go! Need more or fewer copies of a specific sword, wand, or scroll? Filter below, expand an item, and set its exact copy count or gold price."
+  },
+  {
+    target: () => ui.prepareButton,
+    title: "5. Apply in One Click",
+    body: "No extra pre-check step needed — click Apply for next game when ready and start a new Baldur's Gate adventure. You can re-open this tour anytime from the header."
+  }
+];
+
+function markTourSeen() {
+  try { window.localStorage.setItem(TOUR_STORAGE_KEY, "1"); } catch {}
+}
+
+function closeTour() {
+  tourIndex = -1;
+  ui.tourBackdrop.hidden = true;
+  ui.tourHighlight.hidden = true;
+  ui.tourCard.hidden = true;
+  markTourSeen();
+}
+
+function positionTour() {
+  if (tourIndex < 0 || tourIndex >= TOUR_STEPS.length) return;
+  const step = TOUR_STEPS[tourIndex];
+  const el = step.target();
+  if (!el) { closeTour(); return; }
+  const rect = el.getBoundingClientRect();
+  const pad = 6;
+  ui.tourHighlight.style.left = `${Math.max(4, rect.left - pad)}px`;
+  ui.tourHighlight.style.top = `${Math.max(4, rect.top - pad)}px`;
+  ui.tourHighlight.style.width = `${Math.min(window.innerWidth - 8, rect.width + pad * 2)}px`;
+  ui.tourHighlight.style.height = `${Math.min(window.innerHeight - 8, rect.height + pad * 2)}px`;
+
+  const cardW = Math.min(400, window.innerWidth - 24);
+  const cardH = ui.tourCard.offsetHeight || 220;
+  let top = rect.bottom + 14;
+  if (top + cardH > window.innerHeight - 12) top = rect.top - cardH - 14;
+  if (top < 12) top = Math.max(12, Math.min(window.innerHeight - cardH - 12, rect.top + 16));
+  const left = Math.max(12, Math.min(window.innerWidth - cardW - 12, rect.left + (rect.width - cardW) / 2));
+  ui.tourCard.style.left = `${left}px`;
+  ui.tourCard.style.top = `${top}px`;
+}
+
+function showTourStep(index) {
+  tourIndex = index;
+  const step = TOUR_STEPS[index];
+  const el = step.target();
+  if (!el) { closeTour(); return; }
+  ui.tourBackdrop.hidden = false;
+  ui.tourHighlight.hidden = false;
+  ui.tourCard.hidden = false;
+  ui.tourStepCount.textContent = `Step ${index + 1} of ${TOUR_STEPS.length}`;
+  ui.tourTitle.textContent = step.title;
+  ui.tourBody.textContent = step.body;
+  ui.tourBack.disabled = index === 0;
+  ui.tourNext.textContent = index === TOUR_STEPS.length - 1 ? "Done" : "Next";
+  el.scrollIntoView({ behavior: "instant", block: "nearest" });
+  positionTour();
+  requestAnimationFrame(positionTour);
+}
+
 let presetTimer = null;
-// The preset dialog's box for each original option.
 function presetOptionBoxes() {
   return {
     scrolls: ui.presetScrolls, kangaxx: ui.presetKangaxx, flail_heads: ui.presetFlailHeads,
@@ -1147,6 +1628,62 @@ ui.shopPercent.addEventListener("input", () => {
     shopPricing().percent = Number(shopPercentDraft);
   }
 });
+
+// Quick Setup card listeners
+for (const el of [
+  ui.quickPresetSelect, ui.quickItemsPool, ui.quickTargetsPool,
+  ui.quickScrolls, ui.quickMoreSpellShield, ui.quickTotscTome,
+  ui.quickFlailHeads, ui.quickKangaxx, ui.quickCursedDisguise
+]) {
+  el.addEventListener("change", () => rebuildQuickPreset());
+}
+for (const el of [ui.quickUnrandomizedPercent, ui.quickLossPercent]) {
+  el.addEventListener("change", () => rebuildQuickPreset());
+  el.addEventListener("input", () => {
+    clearTimeout(quickPercentTimer);
+    quickPercentTimer = setTimeout(() => {
+      if (wholeNumber(el.value, 0, 100)) rebuildQuickPreset();
+    }, 650);
+  });
+}
+
+// Shop & Copy rules listeners
+for (const el of [ui.ruleEquipmentShop, ui.ruleWandsShop, ui.ruleScrollsShop, ui.ruleScrollMinTwo, ui.quickScrollMinLevel]) {
+  el.addEventListener("change", () => {
+    try { applyPoolRulesToServer(readPoolRulesFromControls()); }
+    catch (error) { recordError(error); }
+  });
+}
+for (const el of [ui.ruleEquipmentMax, ui.ruleWandsMax, ui.ruleScrollsMax]) {
+  const trigger = () => {
+    clearTimeout(rulesTimer);
+    try {
+      const rules = readPoolRulesFromControls();
+      applyPoolRulesToServer(rules);
+    } catch (error) { recordError(error); }
+  };
+  el.addEventListener("change", trigger);
+  el.addEventListener("input", () => {
+    clearTimeout(rulesTimer);
+    rulesTimer = setTimeout(() => {
+      const v = el.value.trim();
+      if (!v || wholeNumber(v, 1, 99)) trigger();
+    }, 450);
+  });
+}
+
+// Guided tour events
+ui.tourButton.addEventListener("click", () => showTourStep(0));
+ui.tourSkip.addEventListener("click", closeTour);
+ui.tourBack.addEventListener("click", () => { if (tourIndex > 0) showTourStep(tourIndex - 1); });
+ui.tourNext.addEventListener("click", () => {
+  if (tourIndex < TOUR_STEPS.length - 1) showTourStep(tourIndex + 1);
+  else closeTour();
+});
+window.addEventListener("keydown", (event) => { if (event.key === "Escape" && tourIndex >= 0) closeTour(); });
+window.addEventListener("resize", positionTour);
+window.addEventListener("scroll", positionTour, true);
+
 ui.savedSelect.addEventListener("change", () => {
   const id = ui.savedSelect.value;
   if (!id || id === profile?.id || !askDiscard()) { restoreSavedSelection(); return; }
@@ -1175,22 +1712,21 @@ ui.presetButton.addEventListener("click", () => {
     if (!recommendedPreset) recommendedPreset = await request("/api/recommended");
     ui.presetSelect.replaceChildren(new Option("Choose a preset", ""));
     for (const row of presetTemplates) ui.presetSelect.add(new Option(row.name, row.id));
-    // Opens on the recommended default; every choice stays editable.
     const preset = recommendedPreset;
-    ui.presetSelect.value = preset.id;
-    ui.presetItems.value = preset.items;
-    ui.presetTargets.value = preset.targets;
-    ui.presetScrolls.checked = preset.options.scrolls;
-    ui.presetKangaxx.checked = preset.options.kangaxx;
-    ui.presetFlailHeads.checked = preset.options.flail_heads;
-    ui.presetTotscTome.checked = preset.options.totsc_tome;
-    ui.presetMoreSpellShield.checked = preset.options.more_spell_shield;
-    ui.presetCursedDisguise.checked = preset.options.cursed_disguise;
-    ui.presetLossMode.value = preset.options.loss_mode;
-    ui.presetLossPercent.value = String(preset.options.loss_percent);
-    ui.presetLossPercent.disabled = preset.options.loss_mode !== "some";
-    ui.presetUnrandomizedPercent.value = String(preset.options.unrandomized_percent);
-    // Options this game cannot apply are not offered; the note says why.
+    ui.presetSelect.value = plan?.original_template_id || preset.id;
+    ui.presetItems.value = plan?.original_choices?.items || preset.items;
+    ui.presetTargets.value = plan?.original_choices?.targets || preset.targets;
+    const opts = plan?.original_options || preset.options;
+    ui.presetScrolls.checked = opts.scrolls;
+    ui.presetKangaxx.checked = opts.kangaxx;
+    ui.presetFlailHeads.checked = opts.flail_heads;
+    ui.presetTotscTome.checked = opts.totsc_tome;
+    ui.presetMoreSpellShield.checked = opts.more_spell_shield;
+    ui.presetCursedDisguise.checked = opts.cursed_disguise;
+    ui.presetLossMode.value = opts.loss_mode;
+    ui.presetLossPercent.value = String(opts.loss_percent);
+    ui.presetLossPercent.disabled = opts.loss_mode !== "some";
+    ui.presetUnrandomizedPercent.value = String(opts.unrandomized_percent);
     const unavailable = preset.unavailable || {};
     for (const [option, box] of Object.entries(presetOptionBoxes())) box.disabled = option in unavailable;
     ui.presetNote.textContent = Object.values(unavailable).map((reason) => reason + ".").join(" ");
@@ -1242,12 +1778,13 @@ ui.presetForm.addEventListener("submit", (event) => {
     try {
       const state = await post("/api/template", {
         id: ui.presetSelect.value, items: ui.presetItems.value,
-        targets: ui.presetTargets.value, options
+        targets: ui.presetTargets.value, options,
+        pool_rules: currentPoolRules()
       });
       const leftOut = (state.left_out || []).map((reason) => " " + reason + ".").join("");
       const absentMods = (state.absent_mods || []).map((reason) => " " + reason + ".").join("");
       const notUsed = (state.not_used || []).map((reason) => " " + reason + ".").join("");
-      acceptState(state, `Preset draft created${took()}. Check configuration for current runtime support.` +
+      acceptState(state, `Preset draft created${took()}.` +
         (leftOut ? " Rewards that stay as installed:" + leftOut : "") + absentMods + notUsed);
       ui.presetDialog.close();
     } catch (error) {
@@ -1259,24 +1796,20 @@ ui.presetForm.addEventListener("submit", (event) => {
 });
 ui.saveButton.addEventListener("click", () => {
   if (!localInputValid()) return;
-  profile.name = ui.profileName.value.trim();
+  syncProfileInputsToModel();
   perform(async () => acceptState(await post("/api/save", { profile, plan, copy: false }), "Draft saved.", true), "Saving draft…");
 });
 ui.copyButton.addEventListener("click", () => {
   if (!localInputValid()) return;
-  profile.name = ui.profileName.value.trim();
+  syncProfileInputsToModel();
   perform(async () => acceptState(await post("/api/save", { profile, plan, copy: true }), "Copy saved as a new configuration.", true), "Saving copy…");
 });
 ui.validateButton.addEventListener("click", () => {
   if (!localInputValid()) return;
-  profile.name = ui.profileName.value.trim();
-  verified = false;
-  ui.prepareButton.disabled = true;
+  syncProfileInputsToModel();
   ui.validation.hidden = true;
   perform(async () => {
     const result = await post("/api/validate", { profile, plan });
-    verified = result.valid === true && result.runtime_supported === true;
-    ui.prepareButton.disabled = !verified;
     ui.validation.hidden = false;
     ui.validation.className = `validation ${result.valid && result.runtime_supported ? "supported" : result.valid ? "warning" : "error"}`;
     ui.validation.textContent = sentence(result.message || "Configuration checked.") + counts(result);
@@ -1284,11 +1817,11 @@ ui.validateButton.addEventListener("click", () => {
   }, "Checking the configuration against your game…");
 });
 ui.prepareButton.addEventListener("click", () => {
-  if (!verified || !localInputValid()) return;
+  if (!canPrepare() || !localInputValid()) return;
+  syncProfileInputsToModel();
   perform(async () => {
     if (applyEnabled) {
       const result = await post("/api/apply", { profile, plan });
-      // The result box holds the details; the status line only says it is done.
       acceptState(await request("/api/state"), `Applied to the game${took()}.`);
       ui.validation.hidden = false;
       ui.validation.className = "validation supported";
@@ -1301,9 +1834,52 @@ ui.prepareButton.addEventListener("click", () => {
     ui.validation.className = "validation supported";
     ui.validation.textContent = `${result.message || "Test settings prepared."}${location}`;
     setStatus(`Test settings prepared outside the game${took()}.`);
-  }, applyEnabled ? "Applying: building the randomised settings for each start and writing them into the game…"
+  }, applyEnabled ? "Applying: building randomized settings for each game start and writing them into your game…"
     : "Preparing test settings…");
 });
 window.addEventListener("beforeunload", (event) => { if (dirty) { event.preventDefault(); event.returnValue = ""; } });
 
-perform(async () => acceptState(await request("/api/state"), "Ready. Search the library to edit this draft."), "Loading configuration…");
+perform(async () => {
+  let state = await request("/api/state");
+  try {
+    presetTemplates = await request("/api/templates");
+    recommendedPreset = await request("/api/recommended");
+  } catch {
+    presetTemplates = [];
+    recommendedPreset = null;
+  }
+
+  const isBlankWorkspace = (state.saved || []).length === 0
+    && (!state.profile?.items?.length)
+    && (!state.plan?.targets?.length)
+    && !state.plan?.original_template_id;
+
+  if (isBlankWorkspace && presetTemplates.length && recommendedPreset?.id) {
+    try {
+      const safeOptions = { ...(recommendedPreset.options || {}) };
+      for (const blocked of Object.keys(recommendedPreset.unavailable || {})) {
+        safeOptions[blocked] = false;
+      }
+      state = await post("/api/template", {
+        id: recommendedPreset.id,
+        items: recommendedPreset.items,
+        targets: recommendedPreset.targets,
+        options: safeOptions,
+        pool_rules: defaultPoolRules()
+      });
+      acceptState(state, `Extended preset ready${took()}. Click Apply when you are ready to play.`);
+    } catch {
+      acceptState(state, "Ready. Search the library to edit this draft.");
+    }
+  } else {
+    acceptState(state, state.profile?.items?.length
+      ? "Configuration loaded. Adjust rules or click Apply when ready."
+      : "Ready. Choose a preset or search the library.");
+  }
+
+  let seen = false;
+  try { seen = window.localStorage.getItem(TOUR_STORAGE_KEY) === "1"; } catch {}
+  if (!seen && presetTemplates.length) {
+    setTimeout(() => showTourStep(0), 150);
+  }
+}, "Loading your game scan and recommended Extended preset…");

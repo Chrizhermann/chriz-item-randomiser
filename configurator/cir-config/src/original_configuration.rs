@@ -74,7 +74,7 @@ fn target_change(row: &Value) -> Result<Option<&'static str>> {
 }
 
 /// Default charges of each named installed item.
-fn item_defaults(catalog: &Value, items: &ItemIndex, names: &BTreeSet<String>) -> Result<HashMap<String, Value>> {
+pub(crate) fn item_defaults(catalog: &Value, items: &ItemIndex, names: &BTreeSet<String>) -> Result<HashMap<String, Value>> {
     let mut result = HashMap::new();
     if names.is_empty() {
         return Ok(result);

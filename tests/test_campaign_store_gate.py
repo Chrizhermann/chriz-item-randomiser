@@ -245,6 +245,54 @@ class StoreGateTests(unittest.TestCase):
                     'lf.controller:on_observation_boundary(); '
                     'assert(lf.adapter_instance:_request(r, "guarded-source-removal"))')
 
+    def test_partial_store_stock_quantity_two_passes_gate_and_binds_two_copies(self):
+        from copy import deepcopy
+        from flir_config.campaigns import _render_lua, read_campaign
+        from flir_config.profiles import _digest, canonical_bytes
+
+        fixture = export_tests.NativeExportTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        (fixture.override / 'shop.sto').write_bytes(self.original)
+        fixture.refresh()
+        compiled, source = fixture.write_store_source()
+        partial = deepcopy(read_campaign(fixture.store, compiled))
+        partial['sources'][0]['quantity'] = 2
+        partial['targets'][0]['capacity'] = 2
+        partial['revision'] = _digest({k: v for k, v in partial.items() if k != 'revision'})
+        revision = partial['revision']
+        rev_base = fixture.store / 'revisions' / revision
+        Path(str(rev_base) + '.json').write_bytes(canonical_bytes(partial))
+        Path(str(rev_base) + '.lua').write_bytes(_render_lua(partial))
+        fixture.export(revision)
+        out_base = fixture.output / 'campaign-store/revisions' / revision
+        removed = Path(str(out_base) + '.source-1.removed.sto').read_bytes()
+
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        core, build, compile_policy = (lua.execute(value) for value in (CORE, BUILD, POLICY))
+        gate = load(lua, GATE)
+        factory = lua.execute(CASES.replace('0x140000000,1000,', '0x10000000,3145728,')
+                              .replace('return cases', 'return fixture'))
+        lf = factory(core)
+        lf.manifest = lua.execute(Path(str(out_base) + '.lua').read_bytes())
+        lf.bundle = lua.table_from({'manifest': lf.manifest,
+                                    'fixture': lua.execute(Path(str(out_base) + '.native.lua').read_bytes())})
+        lf.revision = revision
+        lf.pristine = lua.table_from({'stores': lua.table_from({revision: lua.table_from({
+            source['id']: lua.table_from({'original': self.original, 'removed': removed})})})})
+        lua.globals().lf = lf
+        lf.install(lf, gate, build, compile_policy)
+        lf.capture(lf)
+        lf.prepare(lf)
+        lf.adapter(lf)
+        lf.bind(lf)
+        self.assertEqual(lf.manifest.sources[1].quantity, 2)
+        self.assertEqual(lf.gate.binding.quantity, 3)
+        self.assertEqual(lf.gate.binding.reward_quantity, 2)
+        lua.execute('local r=assert(lf.controller:guarded_source_removal_request(1)); '
+                    'lf.controller:on_observation_boundary(); '
+                    'assert(lf.adapter_instance:_request(r, "guarded-source-removal"))')
+
 
 if __name__ == '__main__':
     unittest.main()

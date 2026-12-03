@@ -299,12 +299,27 @@ fn without(
             fields.insert("duplicates", Value::List(kept));
         }
     }
+    if let Some(sq) = fields.get_mut("source_quantities") {
+        match sq {
+            Value::Dict(map) => {
+                map.retain(|k, _| !sources.contains(k));
+                if map.is_empty() {
+                    fields.remove("source_quantities");
+                }
+            }
+            other => return Err(Error::attribute(other.type_name(), "items")),
+        }
+    }
     let kept = keep_rows(fields.get("targets").ok_or_else(|| Error::key("targets"))?, targets)?;
     fields.insert("targets", kept);
     if let Some(rows) = fields.get("target_registrations") {
         let kept = keep_rows(rows, targets)?;
         fields.insert("target_registrations", kept);
     }
+    let kept_items: HashSet<String> = crate::py::iter_value(fields.get("sources").unwrap_or(&Value::Null))?
+        .into_iter()
+        .filter_map(|c| c.get("item").and_then(Value::as_str).map(str::to_string))
+        .collect();
     if fields.get("randomization").is_some_and(Value::truthy) {
         let randomization = match fields.get_mut("randomization") {
             Some(Value::Dict(randomization)) => randomization,
@@ -344,6 +359,22 @@ fn without(
                     return Err(Error::type_error(format!("'{}' object does not support item assignment", other.type_name())))
                 }
             }
+        }
+        if let Some(caps) = randomization.get_mut("item_caps") {
+            match caps {
+                Value::Dict(map) => {
+                    map.retain(|k, _| kept_items.contains(k));
+                    if map.is_empty() {
+                        randomization.remove("item_caps");
+                    }
+                }
+                other => return Err(Error::attribute(other.type_name(), "items")),
+            }
+        }
+    }
+    if let Some(rules) = fields.get_mut("pool_rules") {
+        if let Some(map) = rules.get_mut("item_copies").and_then(Value::as_dict_mut) {
+            map.retain(|k, _| kept_items.contains(k));
         }
     }
     let shield_source = match fields.get("spell_shield") {
@@ -452,6 +483,7 @@ impl Number {
 /// Reward units of each source identity, in the plan's order.
 fn units(plan: &Value, places: &Places<'_>) -> Result<Vec<(String, Value)>> {
     let registrations = by_id(plan.at("registrations")?)?;
+    let quantities = plan.get("source_quantities");
     let mut order: Vec<String> = Vec::new();
     let mut units: HashMap<String, Value> = HashMap::new();
     let mut set = |identity: String, value: Value| {
@@ -466,7 +498,11 @@ fn units(plan: &Value, places: &Places<'_>) -> Result<Vec<(String, Value)>> {
             if source.at("kind")?.as_str() == Some("store") {
                 let _ = source.at("record")?.at("quantity")?;
             }
-            set(identity, Value::Int(1));
+            let qty = match quantities.and_then(|q| q.get(&identity)) {
+                Some(val) => val.clone(),
+                None => Value::Int(1),
+            };
+            set(identity, qty);
         }
         for identity in identities(choice.at("registration_ids")?)? {
             let identity = py_str(&identity);

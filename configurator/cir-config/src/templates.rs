@@ -32,9 +32,8 @@ pub fn default_options() -> Dict {
     }
 }
 
-/// Item Randomiser's lists with the standard pools, no items lost, the spell
-/// scrolls, the Flail of Ages heads and the randomised Tales of the Sword
-/// Coast tome.
+/// Item Randomiser's extended lists, no items lost, the spell scrolls,
+/// the Flail of Ages heads and the randomised Tales of the Sword Coast tome.
 pub fn recommended_options() -> Dict {
     default_options().merged(&crate::dict! {"scrolls" => true, "flail_heads" => true, "totsc_tome" => true})
 }
@@ -101,7 +100,7 @@ pub fn recommended_preset(campaign: &str) -> Result<Dict> {
         return Err(Error::value("Unknown campaign"));
     }
     Ok(crate::dict! {
-        "id" => format!("{campaign}-original"), "items" => "standard", "targets" => "standard",
+        "id" => format!("{campaign}-original"), "items" => "extended", "targets" => "extended",
         "options" => recommended_options(),
     })
 }

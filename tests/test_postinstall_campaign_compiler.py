@@ -563,12 +563,22 @@ class CampaignCompilerTests(unittest.TestCase):
         legacy["targets"][0]["capacity"] = 3
         legacy_revision = self.replace_artifact(legacy)
         self.assertEqual(read_campaign(self.store, legacy_revision)["sources"][0]["quantity"], 3)
-        for forged in (2, 4):
+        for forged in (0, -1):
             tampered = deepcopy(body)
             tampered["sources"][0]["quantity"] = forged
             revision = self.replace_artifact(tampered)
-            with self.subTest(forged=forged), self.assertRaisesRegex(ProfileError, "finite stock"):
+            with self.subTest(forged=forged), self.assertRaisesRegex(ProfileError, "source quantity"):
                 read_campaign(self.store, revision)
+        tampered = deepcopy(body)
+        tampered["sources"][0]["quantity"] = 4
+        revision = self.replace_artifact(tampered)
+        with self.assertRaisesRegex(ProfileError, "finite stock"):
+            read_campaign(self.store, revision)
+        allowed = deepcopy(body)
+        allowed["sources"][0]["quantity"] = 2
+        allowed["targets"][0]["capacity"] = 2
+        allowed_revision = self.replace_artifact(allowed)
+        self.assertEqual(read_campaign(self.store, allowed_revision)["sources"][0]["quantity"], 2)
 
     def test_revision_pointer_and_filename_are_checked(self):
         result = self.write()

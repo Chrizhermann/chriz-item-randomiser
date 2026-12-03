@@ -101,6 +101,10 @@ def _without(profile: dict, plan: dict, catalog: dict, sources: set, targets: se
         plan["duplicates"] = [row for row in plan["duplicates"] if row["source_id"] not in sources]
         if not plan["duplicates"]:
             del plan["duplicates"]
+    if "source_quantities" in plan:
+        plan["source_quantities"] = {k: v for k, v in plan["source_quantities"].items() if k not in sources}
+        if not plan["source_quantities"]:
+            del plan["source_quantities"]
     plan["targets"] = [row for row in plan["targets"] if row["id"] not in targets]
     if "target_registrations" in plan:
         plan["target_registrations"] = [row for row in plan["target_registrations"]
@@ -117,6 +121,16 @@ def _without(profile: dict, plan: dict, catalog: dict, sources: set, targets: se
         for rule in randomization["sources"].values():
             rule["exclude_targets"] = [entry for entry in rule["exclude_targets"]
                                        if entry["id"] not in targets]
+        if "item_caps" in randomization:
+            kept_items = {choice["item"] for choice in plan["sources"]}
+            randomization["item_caps"] = {k: v for k, v in randomization["item_caps"].items() if k in kept_items}
+            if not randomization["item_caps"]:
+                del randomization["item_caps"]
+    if "pool_rules" in plan:
+        kept_items = {choice["item"] for choice in plan["sources"]}
+        plan["pool_rules"]["item_copies"] = {
+            k: v for k, v in plan["pool_rules"].get("item_copies", {}).items() if k in kept_items
+        }
     shield = plan.get("spell_shield")
     if shield and shield["source_id"] in sources:
         # Without the randomised scroll the shop keeps it, with the extra copies.
@@ -129,11 +143,12 @@ def _without(profile: dict, plan: dict, catalog: dict, sources: set, targets: se
 def _units(plan: dict, places: _Places) -> dict[str, int]:
     """Reward units of each source identity."""
     registrations = {row["id"]: row for row in plan["registrations"]}
+    quantities = plan.get("source_quantities", {})
     units = {}
     for choice in plan["sources"]:
         for identity in choice["source_ids"]:
             source = places.sources[identity]
-            units[identity] = 1
+            units[identity] = quantities.get(identity, 1)
         for identity in choice["registration_ids"]:
             units[identity] = registrations[identity]["copies"]
     return units

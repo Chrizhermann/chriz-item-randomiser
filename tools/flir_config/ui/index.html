@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Randomiser configuration</title>
+  <title>Chriz Item Randomiser — Configurator</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
 </head>
@@ -16,11 +16,17 @@
           <path d="M32 5 8 22l9 29h30l9-29L32 5Zm0 0v15M8 22l24-2 24 2M17 51l15-31 15 31M8 22l24 35 24-35" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
         </svg>
         <div>
-          <h1>Randomiser configuration</h1>
+          <h1>Chriz Item Randomiser</h1>
           <p id="gameContext" class="subhead">Loading the scanned game…</p>
         </div>
       </div>
-      <p class="scope-note">Configuration editor <span aria-hidden="true">·</span> game testing is separate</p>
+      <div class="masthead-right">
+        <button id="tourButton" type="button" class="button ghost-light">
+          <svg class="ui-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.6"/><path d="M7.8 7.5a2.3 2.3 0 0 1 4.4.8c0 1.5-2.2 1.9-2.2 3.3M10 14.5h.01" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span>Quick tour</span>
+        </button>
+        <p class="scope-note">Post-install configurator <span aria-hidden="true">·</span> Extended preset ready</p>
+      </div>
     </header>
 
     <main id="appShell" class="workspace" aria-busy="false">
@@ -28,9 +34,9 @@
         <div class="saved-control">
           <label for="savedSelect">Saved configurations</label>
           <div class="inline-actions">
-            <select id="savedSelect" aria-label="Saved configurations"><option value="">Choose a saved configuration</option></select>
+            <select id="savedSelect" aria-label="Saved configurations"><option value="">Saved configurations…</option></select>
             <button id="newButton" type="button" class="button secondary">New</button>
-            <button id="presetButton" type="button" class="button secondary">Start from a preset</button>
+            <button id="presetButton" type="button" class="button secondary" title="Open the detailed preset modal">Presets</button>
           </div>
         </div>
         <div class="name-control">
@@ -38,23 +44,219 @@
           <input id="profileName" type="text" maxlength="120" autocomplete="off" placeholder="Name this configuration">
         </div>
         <div class="toolbar-actions">
-          <button id="saveButton" type="button" class="button primary">Save</button>
-          <button id="copyButton" type="button" class="button secondary">Save a copy</button>
-          <button id="validateButton" type="button" class="button secondary">Check configuration</button>
-          <button id="prepareButton" type="button" class="button secondary" disabled>Prepare test settings</button>
+          <button id="saveButton" type="button" class="button secondary">
+            <svg class="ui-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 3.5h10a1 1 0 0 1 1 1v12l-6-3.8-6 3.8v-12a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+            <span>Save</span>
+          </button>
+          <button id="copyButton" type="button" class="button secondary">Save copy</button>
+          <button id="validateButton" type="button" class="button secondary">
+            <svg class="ui-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="5.5" stroke="currentColor" stroke-width="1.6"/><path d="m13.2 13.2 3.8 3.8M6.8 9.2l1.6 1.6 3.1-3.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Check configuration</span>
+          </button>
+          <button id="prepareButton" type="button" class="button primary" disabled>
+            <svg class="ui-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 2.5 16 5v4.8c0 3.7-2.6 6.8-6 7.7-3.4-.9-6-4-6-7.7V5l6-2.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m7.3 10.2 1.8 1.8 3.6-3.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span id="prepareButtonLabel">Prepare test settings</span>
+          </button>
         </div>
       </section>
 
       <p id="status" class="status" role="status" aria-live="polite"><span id="statusSpinner" class="spinner" aria-hidden="true" hidden></span><span id="statusText">Loading configuration…</span><span id="statusElapsed" class="elapsed" aria-hidden="true"></span></p>
       <p id="validation" class="validation" role="status" aria-live="polite" hidden></p>
-      <p id="applySafetyNote" class="small-note" hidden>Close the game before applying a configuration. Existing saves retain their settings.</p>
-      <p id="applyDevelopmentNote" class="small-note" hidden>Applied settings take effect when you start a new adventure; after applying, the configurator says which starts are randomised. The extended pools and some optional quest rules are still in development.</p>
+      <p id="applySafetyNote" class="small-note" hidden>Close the game before clicking Apply. Existing saves keep their own randomisation.</p>
+      <p id="applyDevelopmentNote" class="small-note" hidden>Applied settings take effect on a new adventure (Extended pools &amp; quest routes ready).</p>
+
+      <section class="setup-grid" aria-label="Quick setup and shop rules">
+        <article id="quickSetupCard" class="panel setup-card">
+          <div class="setup-card-header">
+            <div>
+              <h2>
+                <svg class="ui-icon accent" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="7" cy="6" r="1.8" fill="var(--paper)" stroke="currentColor" stroke-width="1.5"/><circle cx="13" cy="10" r="1.8" fill="var(--paper)" stroke="currentColor" stroke-width="1.5"/><circle cx="8.5" cy="14" r="1.8" fill="var(--paper)" stroke="currentColor" stroke-width="1.5"/></svg>
+                <span>Preset &amp; Campaign Setup</span>
+              </h2>
+              <p class="card-sub">Starts with the recommended Extended lists for your installation.</p>
+            </div>
+            <span id="quickModeBadge" class="badge-pill">Loading…</span>
+          </div>
+
+          <div class="quick-grid">
+            <div>
+              <label for="quickPresetSelect">Campaign preset</label>
+              <select id="quickPresetSelect" aria-label="Campaign preset"><option value="">Loading presets…</option></select>
+            </div>
+            <div>
+              <label for="quickItemsPool">Item pool</label>
+              <select id="quickItemsPool" aria-label="Item pool">
+                <option value="extended">Extended (recommended)</option>
+                <option value="standard">Standard</option>
+              </select>
+            </div>
+            <div>
+              <label for="quickTargetsPool">Recipient pool</label>
+              <select id="quickTargetsPool" aria-label="Recipient pool">
+                <option value="extended">Extended (recommended)</option>
+                <option value="standard">Standard</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="quick-scrolls-row">
+            <label class="toggle-inline">
+              <input id="quickScrolls" type="checkbox">
+              <span>Randomize spell scrolls</span>
+            </label>
+            <div class="inline-field">
+              <label for="quickScrollMinLevel">Min spell level</label>
+              <select id="quickScrollMinLevel" aria-label="Minimum scroll spell level">
+                <option value="1">All levels (1+)</option>
+                <option value="2">Level 2+</option>
+                <option value="3">Level 3+</option>
+                <option value="4">Level 4+</option>
+                <option value="5">Level 5+</option>
+                <option value="6">Level 6+</option>
+                <option value="7">Level 7+</option>
+                <option value="8">Level 8+</option>
+                <option value="9">Level 9 only</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="quick-options-row">
+            <label title="Add three Spell Shield scrolls to Duergar merchant and randomize one"><input id="quickMoreSpellShield" type="checkbox"><span>More Spell Shield scrolls</span></label>
+            <label title="Vary which Baldur's Gate ability stat tome spawns"><input id="quickTotscTome" type="checkbox"><span>Random ToTSC tome</span></label>
+            <label title="Include Flail of Ages heads"><input id="quickFlailHeads" type="checkbox"><span>Flail of Ages heads</span></label>
+            <label title="Include Kangaxx lich/demilich items"><input id="quickKangaxx" type="checkbox"><span>Kangaxx items</span></label>
+            <label title="Disguise selected cursed items as normal magical items"><input id="quickCursedDisguise" type="checkbox"><span>Cursed disguises</span></label>
+          </div>
+
+          <div class="quick-percent-row">
+            <div class="compact-percent">
+              <label for="quickUnrandomizedPercent">Keep in original spot</label>
+              <div class="percent-input"><input id="quickUnrandomizedPercent" type="number" min="0" max="100" step="1" inputmode="numeric" value="0"><span aria-hidden="true">%</span></div>
+            </div>
+            <div class="compact-percent">
+              <label for="quickLossPercent">Remove from run</label>
+              <div class="percent-input"><input id="quickLossPercent" type="number" min="0" max="100" step="1" inputmode="numeric" value="0"><span aria-hidden="true">%</span></div>
+            </div>
+          </div>
+
+          <details id="quickUnavailableDetails" class="unavailable-details" hidden>
+            <summary>Why some campaign options are unavailable here</summary>
+            <p id="quickUnavailableText" class="small-note"></p>
+          </details>
+        </article>
+
+        <article id="shopRulesCard" class="panel setup-card">
+          <div class="setup-card-header">
+            <div>
+              <h2>
+                <svg class="ui-icon accent" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 7.5 4.3 3.5h11.4L17 7.5" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M3 7.5a2.3 2.3 0 0 0 4.6 0 2.3 2.3 0 0 0 4.8 0 2.3 2.3 0 0 0 4.6 0M4.5 9.8V16.5h11V9.8" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+                <span>Shop Stock &amp; Copy Limits</span>
+              </h2>
+              <p class="card-sub">Keep shop duplicates sane without capping total world items by default.</p>
+            </div>
+            <div class="shop-percent-control compact-shop-percent">
+              <label for="shopPercent">Shop prices</label>
+              <div class="percent-input"><input id="shopPercent" type="number" min="0" max="4294967295" step="1" inputmode="numeric" value="120" aria-describedby="shopPercentHint"><span aria-hidden="true">%</span></div>
+              <span id="shopPercentHint" class="visually-hidden">Whole percentage from 0 to 4,294,967,295</span>
+            </div>
+          </div>
+
+          <div class="rules-table" role="group" aria-label="Shop and copy rules by category">
+            <div class="rules-row-head">
+              <span>Category</span>
+              <span>From shops</span>
+              <span>Max in run</span>
+            </div>
+
+            <div class="rules-row" data-category="equipment">
+              <div class="rule-cat">
+                <svg class="ui-icon cat-equipment" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 2.8 15.5 5v4.3c0 3.6-2.3 6.3-5.5 7.7-3.2-1.4-5.5-4.1-5.5-7.7V5L10 2.8Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+                <div>
+                  <strong>Equipment</strong>
+                  <span>Weapons, armor, rings</span>
+                </div>
+              </div>
+              <select id="ruleEquipmentShop" aria-label="Equipment from shops">
+                <option value="1">1 per shop (recommended)</option>
+                <option value="2">Up to 2 per shop</option>
+                <option value="3">Up to 3 per shop</option>
+                <option value="stock">Full shop stock</option>
+                <option value="keep">Keep in shop</option>
+              </select>
+              <div class="cap-input-wrap">
+                <input id="ruleEquipmentMax" type="number" min="1" max="99" step="1" inputmode="numeric" placeholder="No limit" aria-label="Equipment max copies in run">
+              </div>
+            </div>
+
+            <div class="rules-row" data-category="wands">
+              <div class="rule-cat">
+                <svg class="ui-icon cat-wands" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m4 16 8.5-8.5M14.5 2.5v3M13 4h3M16.5 8.5v2M15.5 9.5h2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                <div>
+                  <strong>Wands</strong>
+                  <span>Charged magical staves</span>
+                </div>
+              </div>
+              <select id="ruleWandsShop" aria-label="Wands from shops">
+                <option value="1">1 per shop (recommended)</option>
+                <option value="2">Up to 2 per shop</option>
+                <option value="3">Up to 3 per shop</option>
+                <option value="stock">Full shop stock</option>
+                <option value="keep">Keep in shop</option>
+              </select>
+              <div class="cap-input-wrap">
+                <input id="ruleWandsMax" type="number" min="1" max="99" step="1" inputmode="numeric" placeholder="No limit" aria-label="Wands max copies in run">
+              </div>
+            </div>
+
+            <div class="rules-row" data-category="scrolls">
+              <div class="rule-cat">
+                <svg class="ui-icon cat-scrolls" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5.5 4.5h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z" stroke="currentColor" stroke-width="1.5"/><path d="M6.8 8.2h6.4M6.8 11.2h6.4M6.8 14h4.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <div>
+                  <strong>Spell scrolls</strong>
+                  <span>Arcane scrolls</span>
+                </div>
+              </div>
+              <select id="ruleScrollsShop" aria-label="Spell scrolls from shops">
+                <option value="1">1 per shop (recommended)</option>
+                <option value="2">Up to 2 per shop</option>
+                <option value="3">Up to 3 per shop</option>
+                <option value="stock">Full shop stock</option>
+                <option value="keep">Keep in shop</option>
+              </select>
+              <div class="cap-input-wrap">
+                <input id="ruleScrollsMax" type="number" min="1" max="99" step="1" inputmode="numeric" placeholder="No limit" aria-label="Spell scrolls max copies in run">
+              </div>
+            </div>
+          </div>
+
+          <label class="min-two-toggle" title="Prevents rare single-shop scrolls like Protection from Magic or Wail of the Banshee from dropping to a single copy when a shop originally stocked 2+.">
+            <input id="ruleScrollMinTwo" type="checkbox" checked>
+            <span>Keep at least 2 in run when a single shop stocked 2+ scrolls</span>
+          </label>
+        </article>
+      </section>
+
+      <section id="poolSummaryCard" class="panel summary-card" aria-label="Spoiler-free pool overview">
+        <div class="summary-top">
+          <div class="summary-stats">
+            <span class="summary-total"><strong id="summaryTotalCopies">0</strong> item copies across <strong id="summaryTotalSlots">0</strong> recipient slots</span>
+            <span id="summaryCatEquipment" class="cat-pill"></span>
+            <span id="summaryCatWands" class="cat-pill"></span>
+            <span id="summaryCatScrolls" class="cat-pill"></span>
+          </div>
+          <span id="summarySpreadBadge" class="spread-badge" hidden>Anti-clumping active</span>
+        </div>
+        <details id="frequentItemsDetails" class="frequent-details">
+          <summary>Most frequent items in this run <span class="muted-inline">(spoiler-free — copy counts only, click any chip to inspect)</span></summary>
+          <div id="frequentItemsList" class="frequent-chips"></div>
+        </details>
+      </section>
 
       <div class="columns">
         <section class="library panel" aria-labelledby="libraryTitle">
           <div class="panel-heading">
             <h2 id="libraryTitle">Library</h2>
-            <p>Find an item or a recipient in the current scan.</p>
+            <p>Find an extra item or recipient in your current scan.</p>
           </div>
           <div class="tabs" role="tablist" aria-label="Library type">
             <button id="itemsTab" type="button" role="tab" aria-selected="true" aria-controls="libraryResults">Items</button>
@@ -76,25 +278,14 @@
           <button id="moreResults" type="button" class="button secondary more" hidden>Show more results</button>
         </section>
 
-        <section class="selection panel" aria-labelledby="selectionTitle">
+        <section id="selectionPanel" class="selection panel" aria-labelledby="selectionTitle">
           <div class="panel-heading selection-heading">
             <div>
-              <h2 id="selectionTitle">This configuration</h2>
-              <p>Choose the exact original records to move, then add recipients that can carry their copies.</p>
+              <h2 id="selectionTitle">Fine-tuning &amp; exact records</h2>
+              <p>Inspect individual items, override copy counts per item, or adjust recipient slots.</p>
             </div>
             <span id="dirtyMark" class="dirty-mark" hidden>Unsaved changes</span>
           </div>
-          <section class="shop-pricing" aria-labelledby="shopPricingTitle">
-            <div>
-              <h3 id="shopPricingTitle">Randomized shop prices</h3>
-              <p>120% means 20% higher prices for randomized shop stock only. Usual shop markups and discounts still apply.</p>
-            </div>
-            <div class="shop-percent-control">
-              <label for="shopPercent">Base price multiplier</label>
-              <div class="percent-input"><input id="shopPercent" type="number" min="0" max="4294967295" step="1" inputmode="numeric" value="120" aria-describedby="shopPercentHint"><span aria-hidden="true">%</span></div>
-              <span id="shopPercentHint" class="visually-hidden">Whole percentage from 0 to 4,294,967,295</span>
-            </div>
-          </section>
           <div class="selection-filter" role="search" aria-label="Find in this configuration">
             <label for="selectionFilter">Find in this configuration</label>
             <div class="selection-filter-row">
@@ -103,19 +294,34 @@
               <select id="tierFilter" aria-label="Tier"><option value="">All tiers</option></select>
             </div>
           </div>
-          <details class="selection-section">
+          <details id="selectedItemsSection" class="selection-section">
             <summary class="section-heading"><h3>Selected items <span id="itemCount" class="count">0 items</span></h3></summary>
             <div id="selectedItems" class="selected-list"></div>
           </details>
-          <details class="selection-section">
+          <details id="selectedTargetsSection" class="selection-section">
             <summary class="section-heading"><h3>Reward recipients <span id="targetCount" class="count">0 slots</span></h3></summary>
             <div id="selectedTargets" class="selected-list"></div>
           </details>
         </section>
       </div>
-      <footer class="workspace-footer"><span id="workspacePath"></span><span>Drafts are saved locally. Checking does not change the game.</span></footer>
+      <footer class="workspace-footer"><span id="workspacePath"></span><span>Drafts are saved locally. Checking never changes the game.</span></footer>
     </main>
   </div>
+
+  <div id="tourBackdrop" class="tour-backdrop" hidden></div>
+  <div id="tourHighlight" class="tour-highlight" hidden aria-hidden="true"></div>
+  <section id="tourCard" class="tour-card" role="dialog" aria-modal="false" aria-labelledby="tourTitle" hidden>
+    <div class="tour-header">
+      <span id="tourStepCount" class="tour-step-count">Step 1 of 5</span>
+      <button id="tourSkip" type="button" class="text-button">Skip tutorial</button>
+    </div>
+    <h3 id="tourTitle">Recommended Extended Preset</h3>
+    <p id="tourBody"></p>
+    <div class="tour-actions">
+      <button id="tourBack" type="button" class="button secondary">Back</button>
+      <button id="tourNext" type="button" class="button primary">Next</button>
+    </div>
+  </section>
 
   <dialog id="newDialog" aria-labelledby="newTitle">
     <form id="newForm" method="dialog">
@@ -131,7 +337,7 @@
   <dialog id="presetDialog" class="preset-dialog" aria-labelledby="presetTitle">
     <form id="presetForm">
       <h2 id="presetTitle">Start from a preset</h2>
-      <p class="small-note">Choose the item and recipient pools separately. Extended pools also use Item Randomiser's larger lists: more items from creatures, shops and containers, quest rewards, and more places. The new draft still needs a configuration check for this installation.</p>
+      <p class="small-note">Choose the item and recipient pools separately. Extended pools also use Item Randomiser's larger lists: more items from creatures, shops and containers, quest rewards, and more places.</p>
       <fieldset id="presetFields" class="preset-fields">
       <div class="preset-grid">
         <div>

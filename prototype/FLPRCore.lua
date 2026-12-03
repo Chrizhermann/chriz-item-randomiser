@@ -126,8 +126,21 @@ local function validate(manifest)
     if rules then
         if type(rules) ~= "table" or type(rules.sources) ~= "table" or type(rules.targets) ~= "table" or
             not integer(rules.loss_percent, 0, 100) or not integer(rules.unrandomized_percent, 0, 100) or
-            (rules.overflow ~= nil and type(rules.overflow) ~= "boolean") then
+            (rules.overflow ~= nil and type(rules.overflow) ~= "boolean") or
+            (rules.spread_duplicates ~= nil and type(rules.spread_duplicates) ~= "boolean") then
             return nil, "RANDOMIZATION_INVALID"
+        end
+        if rules.item_caps ~= nil then
+            if type(rules.item_caps) ~= "table" or next(rules.item_caps) == nil then
+                return nil, "RANDOMIZATION_INVALID"
+            end
+            local source_items = {}
+            for _, source in ipairs(manifest.sources) do source_items[source.record.item] = true end
+            for item, cap in pairs(rules.item_caps) do
+                if type(item) ~= "string" or not source_items[item] or not integer(cap, 1, Core.MAX_UNITS) then
+                    return nil, "RANDOMIZATION_INVALID"
+                end
+            end
         end
         local function tier(value)
             return type(value) == "string" and #value > 0 and #value <= 64 and not value:find("[^a-z0-9:_%-]")
@@ -417,11 +430,60 @@ local function campaign_assignments(manifest, shape, seed)
             pools[tier][#pools[tier] + 1] = index
         end
     end
-    local tiers, required = {}, {}
-    for index, source in ipairs(manifest.sources) do
-        if not kept[index] then
-            local tier = rules.sources[source.id].tier
-            required[tier] = (required[tier] or 0) + source.quantity
+    local tiers, required, unit_lost = {}, {}, {}
+    local spread = rules.spread_duplicates == true
+    if rules.item_caps or spread then
+        for index, unit in ipairs(shape.units) do
+            local rule = rules.sources[manifest.sources[unit.source].id]
+            if not kept[unit.source] and not rule.loss_exempt and rules.loss_percent > 0 and
+                draw(100) <= rules.loss_percent then
+                unit_lost[index] = true
+            end
+        end
+        if rules.item_caps then
+            local by_item, cap_items = {}, {}
+            for index, unit in ipairs(shape.units) do
+                if not kept[unit.source] and not unit_lost[index] then
+                    local item = manifest.sources[unit.source].record.item
+                    if rules.item_caps[item] ~= nil then
+                        if not by_item[item] then
+                            by_item[item] = {}
+                            cap_items[#cap_items + 1] = item
+                        end
+                        by_item[item][#by_item[item] + 1] = index
+                    end
+                end
+            end
+            table.sort(cap_items) -- deterministic draw order across Lua versions.
+            for _, item in ipairs(cap_items) do
+                local cap = rules.item_caps[item]
+                local exempt, cappable = 0, {}
+                for _, index in ipairs(by_item[item]) do
+                    local rule = rules.sources[manifest.sources[shape.units[index].source].id]
+                    if rule.loss_exempt then
+                        exempt = exempt + 1
+                    else
+                        cappable[#cappable + 1] = index
+                    end
+                end
+                while exempt + #cappable > cap and #cappable > 0 do
+                    local pick = draw(#cappable)
+                    unit_lost[table.remove(cappable, pick)] = true
+                end
+            end
+        end
+        for index, unit in ipairs(shape.units) do
+            if not kept[unit.source] and not unit_lost[index] then
+                local tier = rules.sources[manifest.sources[unit.source].id].tier
+                required[tier] = (required[tier] or 0) + 1
+            end
+        end
+    else
+        for index, source in ipairs(manifest.sources) do
+            if not kept[index] then
+                local tier = rules.sources[source.id].tier
+                required[tier] = (required[tier] or 0) + source.quantity
+            end
         end
     end
     for tier in pairs(pools) do tiers[#tiers + 1] = tier end
@@ -443,15 +505,59 @@ local function campaign_assignments(manifest, shape, seed)
         end
         shuffle(pool, draw)
     end
-    for index, unit in ipairs(shape.units) do
-        local rule = rules.sources[manifest.sources[unit.source].id]
-        if kept[unit.source] then result[index] = -1
-        elseif not rule.loss_exempt and rules.loss_percent > 0 and draw(100) <= rules.loss_percent then
-            result[index] = 0
-        else
-            local pool = pools[rule.tier]
-            if not pool or #pool == 0 then return nil, "TIER_CAPACITY_SHORTFALL" end
-            result[index] = table.remove(pool)
+    if rules.item_caps or spread then
+        local function recipient_key(target)
+            local rec = target.record
+            if type(rec) == "table" and rec.adapter_id == "original-target-v1" and type(rec.selector) == "table" then
+                local s = rec.selector
+                if rec.kind == "store" and type(s.target) == "string" and s.target ~= "" then
+                    return "sto:" .. s.target:lower()
+                elseif type(s.target) == "string" and s.target ~= "" and type(s.area) == "string" then
+                    return rec.kind .. ":" .. s.area:lower() .. ":" .. s.target:lower()
+                end
+            end
+            return target.id
+        end
+        local seen_at = {}
+        for index, unit in ipairs(shape.units) do
+            local source = manifest.sources[unit.source]
+            local rule = rules.sources[source.id]
+            if kept[unit.source] then result[index] = -1
+            elseif unit_lost[index] then result[index] = 0
+            else
+                local pool = pools[rule.tier]
+                if not pool or #pool == 0 then return nil, "TIER_CAPACITY_SHORTFALL" end
+                local item = source.record.item
+                local chosen_pos = #pool
+                if spread then
+                    for pos = #pool, 1, -1 do
+                        local rkey = recipient_key(manifest.targets[shape.slots[pool[pos]].target])
+                        if not (seen_at[rkey] and seen_at[rkey][item]) then
+                            chosen_pos = pos
+                            break
+                        end
+                    end
+                end
+                local slot_index = table.remove(pool, chosen_pos)
+                result[index] = slot_index
+                if spread then
+                    local rkey = recipient_key(manifest.targets[shape.slots[slot_index].target])
+                    seen_at[rkey] = seen_at[rkey] or {}
+                    seen_at[rkey][item] = true
+                end
+            end
+        end
+    else
+        for index, unit in ipairs(shape.units) do
+            local rule = rules.sources[manifest.sources[unit.source].id]
+            if kept[unit.source] then result[index] = -1
+            elseif not rule.loss_exempt and rules.loss_percent > 0 and draw(100) <= rules.loss_percent then
+                result[index] = 0
+            else
+                local pool = pools[rule.tier]
+                if not pool or #pool == 0 then return nil, "TIER_CAPACITY_SHORTFALL" end
+                result[index] = table.remove(pool)
+            end
         end
     end
     local rewards = {}

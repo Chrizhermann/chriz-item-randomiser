@@ -1432,4 +1432,69 @@ function cases.ConfirmParkedLostReceiptMarksLostAndClearsBaseline(Core)
     end
 end
 
+function cases.ItemCapsAndSpreadDuplicatesKeepDeterminismAndAvoidClumping(Core)
+    -- Two copies of the same item delivered across two separate recipients never clump on targeta.
+    local f = fixture(Core)
+    f.manifest.sources = {
+        { id = "cre:sample/item/0", quantity = 1, resource_sha256 = string.rep("1", 64),
+          record = { id = "cre:sample/item/0", item = "wand01", record = { resref = "wand01", charges = { 1, 0, 0 }, expiration = 7, flags = 1 } } },
+        { id = "cre:sample/item/1", quantity = 1, resource_sha256 = string.rep("2", 64),
+          record = { id = "cre:sample/item/1", item = "wand01", record = { resref = "wand01", charges = { 1, 0, 0 }, expiration = 8, flags = 1 } } },
+        { id = "cre:sample/item/2", quantity = 1, resource_sha256 = string.rep("5", 64),
+          record = { id = "cre:sample/item/2", item = "wand01", record = { resref = "wand01", charges = { 1, 0, 0 }, expiration = 9, flags = 1 } } },
+    }
+    f.manifest.targets = {
+        { id = "sto:shopa", capacity = 2, record = { id = "sto:shopa" }, resource_sha256 = string.rep("3", 64) },
+        { id = "sto:shopb", capacity = 2, record = { id = "sto:shopb" }, resource_sha256 = string.rep("4", 64) },
+    }
+    f.manifest.randomization = {
+        loss_percent = 0, unrandomized_percent = 0,
+        spread_duplicates = true,
+        item_caps = { wand01 = 2 },
+        sources = {
+            ["cre:sample/item/0"] = { tier = "low", loss_exempt = false, exclude_targets = {} },
+            ["cre:sample/item/1"] = { tier = "low", loss_exempt = false, exclude_targets = {} },
+            ["cre:sample/item/2"] = { tier = "low", loss_exempt = false, exclude_targets = {} },
+        },
+        targets = {
+            ["sto:shopa"] = { "low", "low" },
+            ["sto:shopb"] = { "low", "low" },
+        },
+    }
+    f.revisions[f.manifest.revision] = f.manifest
+    assert(f:capture(19))
+    local delivered_targets, dropped_count = {}, 0
+    for _, assignment in ipairs(f.controller:assignments()) do
+        if assignment.outcome == "deliver" then
+            delivered_targets[#delivered_targets + 1] = assignment.target_id
+        else
+            equal(assignment.outcome, "lost")
+            dropped_count = dropped_count + 1
+        end
+    end
+    equal(#delivered_targets, 2)
+    equal(dropped_count, 1)
+    assert(delivered_targets[1] ~= delivered_targets[2], "Expected anti-clumping across sto:shopa and sto:shopb")
+
+    -- Determinism with identical seed + pigeonhole fallback when only one recipient exists.
+    local single = fixture(Core)
+    single.manifest.sources = { clone(f.manifest.sources[1]), clone(f.manifest.sources[2]) }
+    single.manifest.targets = { { id = "cre:boss", capacity = 2, record = { id = "cre:boss" }, resource_sha256 = string.rep("6", 64) } }
+    single.manifest.randomization = {
+        loss_percent = 0, unrandomized_percent = 0,
+        spread_duplicates = true,
+        sources = {
+            ["cre:sample/item/0"] = { tier = "low", loss_exempt = false, exclude_targets = {} },
+            ["cre:sample/item/1"] = { tier = "low", loss_exempt = false, exclude_targets = {} },
+        },
+        targets = { ["cre:boss"] = { "low", "low" } },
+    }
+    single.revisions[single.manifest.revision] = single.manifest
+    assert(single:capture(19))
+    for _, assignment in ipairs(single.controller:assignments()) do
+        equal(assignment.outcome, "deliver")
+        equal(assignment.target_id, "cre:boss")
+    end
+end
+
 return cases

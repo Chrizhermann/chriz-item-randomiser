@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from . import carrier_hints, special_places
+from . import carrier_hints, pool_rules, special_places
 from .campaigns import compile_campaign, write_campaign
 from .native_export import _compile as compile_native
 from .profiles import (PROFILE_ID, ProfileError, ensure_output_outside_game,
@@ -18,7 +18,7 @@ from .profiles import (PROFILE_ID, ProfileError, ensure_output_outside_game,
 from .sources import PLAN_FIELDS, PLAN_OPTIONAL_FIELDS, Scans, new_binding_plan, validate_world
 from .prepared import applied
 from .scripted_sources import blpool_registration
-from .platform import area_part, game_platform, preset_campaigns, recommended_campaign
+from .platform import area_part, game_platform, preset_campaigns, preset_game, recommended_campaign
 from .templates import list_templates, recommended_preset
 
 
@@ -312,6 +312,8 @@ class Editor:
             page = self.page(rows, offset)
             page["records"] = [{"id": s["id"], "kind": s["kind"], "concerns": s["concerns"],
                 "quantity": 1,
+                **({"stock": s["record"]["quantity"]}
+                   if s["kind"] == "store" and not s["record"].get("infinite_supply") else {}),
                 "kind_label": KIND_LABELS[s["kind"]], "parts": self.parts(s["resource"]),
                 "label": (self.label(self.index["targets"][s["owner"]]) if s["owner"] in self.index["targets"]
                           else s["owner"]) + f" · item record {s['record']['record_index']}",
@@ -365,11 +367,44 @@ class Editor:
             # Import here so the editor's ordinary draft workflow remains usable
             # independently of optional original-table runtime integration.
             from .original_configuration import fit_original_configuration
-            generated = fit_original_configuration(
-                self.catalog, self.world, data["id"], items=data.get("items"),
-                targets=data.get("targets"), options=data.get("options"), scans=self.scans())
-            candidate = deepcopy(generated)
-            candidate["profile"]["id"] = self.new_id()
+            scans = self.scans()
+            raw_rules = data.get("pool_rules")
+            if raw_rules is not None:
+                from .original_configuration import _fit
+                from .game_names import eet_names
+                from .original_catalog import resolve_template
+                validated_rules = pool_rules.validate_pool_rules(raw_rules)
+                template_id = data["id"]
+                game = preset_game(self.world, template_id)
+                names = eet_names(self.world["game_root"]) if game == "eet" else None
+                resolved = pool_rules.filter_resolved_template(
+                    resolve_template(self.catalog, self.world, template_id, game=game,
+                                     items=data.get("items"), targets=data.get("targets"),
+                                     options=data.get("options"), names=names),
+                    validated_rules, self.items,
+                )
+                generated = _fit(self.catalog, self.world, template_id, scans, lambda _g, _n: resolved)
+                generated = pool_rules.apply_pool_rules(
+                    {"profile": generated["profile"], "plan": generated["plan"]},
+                    validated_rules, self.catalog, self.world, scans=scans, checked_preset=generated,
+                )
+            else:
+                generated = fit_original_configuration(
+                    self.catalog, self.world, data["id"], items=data.get("items"),
+                    targets=data.get("targets"), options=data.get("options"), scans=scans)
+            candidate = {"profile": deepcopy(generated["profile"]), "plan": deepcopy(generated["plan"])}
+            preserve_id = data.get("preserve_id")
+            candidate["profile"]["id"] = (preserve_id if isinstance(preserve_id, str)
+                                          and PROFILE_ID.fullmatch(preserve_id) else self.new_id())
+            preserve_name = data.get("preserve_name")
+            if isinstance(preserve_name, str) and preserve_name.strip():
+                candidate["profile"]["name"] = preserve_name.strip()
+            if isinstance(data.get("shop_pricing"), dict):
+                pricing = deepcopy(data["shop_pricing"])
+                kept = set(candidate["profile"]["items"])
+                if isinstance(pricing.get("base_prices"), dict):
+                    pricing["base_prices"] = {k: v for k, v in pricing["base_prices"].items() if k in kept}
+                candidate["profile"]["shop_pricing"] = pricing
             checked = self.checked(candidate)
             previous = self.draft
             self.draft = checked
@@ -381,6 +416,11 @@ class Editor:
             except Exception:
                 self.draft = previous
                 raise
+        elif route == "/api/rules":
+            checked = self.checked({"profile": data["profile"], "plan": data["plan"]})
+            updated = pool_rules.apply_pool_rules(
+                checked, data["pool_rules"], self.catalog, self.world, scans=self.scans())
+            self.draft = self.checked(updated)
         elif route == "/api/save":
             draft = self.checked(data)
             if data.get("copy") is True:

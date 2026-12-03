@@ -41,13 +41,14 @@ from .original_catalog import CARRIER_GOES_MISSING, NO_ROUTE
 from .original_options import spell_shield_randomized, spell_shield_spec
 from .original_registrations import SOURCE_ADAPTER, target_record
 from .platform import preset_game
+from .pool_rules import apply_pool_rules, filter_resolved_template
 from .prepared import applied
 from .profiles import ProfileError, validate_profile
 from .scripted_sources import (ADAPTER_ID as POOL_ADAPTER, ITEM as POOL_ITEM, RESOURCE as POOL_RESOURCE,
                                SOURCE_ID as POOL_SOURCE, blpool_registration)
 from .sources import (DANGLING_INVENTORY, INVALID_INVENTORY, PLAN_FIELDS, PLAN_OPTIONAL_FIELDS, PLAN_SCHEMA,
                       UNRESOLVED_STORAGE, UNUSABLE_SOURCE, Scans)
-from .virtual_sources import ADAPTER_ID as VIRTUAL_ADAPTER
+from .virtual_sources import ADAPTER_ID as VIRTUAL_ADAPTER, virtual_registration
 
 # Why a choice is left out, beside the reasons a preset's fit gives.
 ITEM_ABSENT = "item-absent"
@@ -181,7 +182,8 @@ class _Carrier:
         """The preset of a plan fitted to the new scans, or why it does not fit
         (also a preset or option this version no longer has)."""
         template_id, choices, options = (plan[key] for key in _PRESET_FIELDS)
-        key = json.dumps([template_id, choices, options], sort_keys=True)
+        rules = plan.get("pool_rules")
+        key = json.dumps([template_id, choices, options, rules], sort_keys=True)
         if key not in self.presets:
             try:
                 game = preset_game(self.world, template_id)
@@ -189,8 +191,14 @@ class _Carrier:
                 resolved = original_configuration.resolve_template(
                     self.catalog, self.world, template_id, game=game, items=choices.get("items"),
                     targets=choices.get("targets"), options=options, names=names)
+                if rules is not None:
+                    resolved = filter_resolved_template(resolved, rules, self.scans.items)
                 fitted = original_configuration._fit(self.catalog, self.world, template_id, self.scans,
                                                      lambda game, names: resolved)
+                if rules is not None:
+                    fitted = apply_pool_rules(
+                        {"profile": fitted["profile"], "plan": fitted["plan"]},
+                        rules, self.catalog, self.world, scans=self.scans, checked_preset=fitted)
                 self.presets[key] = _Preset(resolved, fitted)
             except ValueError as exc:
                 self.presets[key] = exc
@@ -286,6 +294,14 @@ class _Carrier:
                 item == POOL_ITEM and POOL_RESOURCE in self.index["resources"] and
                 applied(self.world["game_root"], "quest_pool")):
             return identity, blpool_registration(self.world), None
+        if (saved is not None and saved.get("adapter_id") == VIRTUAL_ADAPTER and
+                isinstance(saved.get("selector"), str) and
+                (saved["selector"].startswith("extra:") or ":extra:" in saved["selector"]) and
+                item in self.scans.items):
+            charges = original_configuration._item_defaults(
+                self.catalog, {item: self.scans.items[item]["sha256"]}, {item})[item]
+            return identity, virtual_registration(
+                item, saved["selector"], saved["copies"], self.scans.items[item]["sha256"], charges), None
         return None, None, NOT_AVAILABLE
 
     def place(self, identity: str, saved: dict | None, fingerprint: str,
@@ -467,7 +483,25 @@ class _Carrier:
             # A configuration that is no preset has original recipients only for its special places.
             result.pop("target_registrations", None)
         if rules is not None:
-            result["randomization"] = rules
+            result["randomization"] = _prune_randomization_items(rules, items)
+        if "source_quantities" in plan:
+            rebased_quantities = {}
+            for old_id, qty in plan["source_quantities"].items():
+                now_id = moves.get(old_id)
+                if now_id in records and self.index["sources"][now_id]["kind"] == "store":
+                    clamped = min(qty, self.index["sources"][now_id]["record"]["quantity"])
+                    if clamped > 1:
+                        rebased_quantities[now_id] = clamped
+            if rebased_quantities:
+                result["source_quantities"] = rebased_quantities
+            else:
+                result.pop("source_quantities", None)
+        if "pool_rules" in plan:
+            rebased_rules = deepcopy(plan["pool_rules"])
+            rebased_rules["item_copies"] = {
+                k: v for k, v in rebased_rules.get("item_copies", {}).items() if k in items
+            }
+            result["pool_rules"] = rebased_rules
         fresh = preset.plan if preset is not None else plan
         records = {identity for choice in sources for identity in choice.get("source_ids", ())}
         # A preset's creature replacements as it gives them now; the player's own for their records.
@@ -510,6 +544,16 @@ def _more(fresh: dict, draft: dict | None) -> bool:
         return bool(rewards or places)
     own_rewards, own_places = _held(draft["plan"])
     return bool(rewards - own_rewards or places - own_places)
+
+
+def _prune_randomization_items(rules: dict, items: set[str]) -> dict:
+    if "item_caps" in rules:
+        caps = {k: v for k, v in rules["item_caps"].items() if k in items}
+        if caps:
+            rules["item_caps"] = caps
+        else:
+            del rules["item_caps"]
+    return rules
 
 
 def _rules(saved: dict, fresh: dict | None, moved: list[str], capacity: dict[str, int]) -> dict:

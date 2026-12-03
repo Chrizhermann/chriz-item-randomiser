@@ -185,7 +185,7 @@ local function validate(bundle,id)
         assert(source.kind=='store' and source.id==id and source.resource=='sto:'..store and
             source.owner==source.resource and source.record.record_index==record and
             not source.record.infinite_supply and integer(source.record.quantity,1,2147483647) and
-            (selected.quantity==1 or selected.quantity==source.record.quantity) and
+            selected.quantity>=1 and selected.quantity<=source.record.quantity and
             endpoint.store==store and endpoint.quantity==source.record.quantity and endpoint.record_index==record and
             same_payload(endpoint.payload,source.record) and
             f.resource_hashes[store:upper()..'.STO']==selected.resource_sha256,

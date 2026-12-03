@@ -404,6 +404,16 @@ SPECS = {
     ("flir_config.templates", "list_templates"): Spec(
         "list_templates", lambda v, d: present(campaigns=None if v["campaigns"] is None else list(v["campaigns"])),
         sequences=("campaigns",)),
+    ("flir_config.pool_rules", "validate_pool_rules"): Spec(
+        "validate_pool_rules", lambda v, d: present(
+            rules=v["rules"],
+            selected_items=None if v["selected_items"] is None else list(v["selected_items"])),
+        sequences=("selected_items",)),
+    ("flir_config.pool_rules", "apply_pool_rules"): Spec(
+        "apply_pool_rules", lambda v, d: present(
+            draft=file(v["draft"]), rules=v["rules"], catalog=file(v["catalog"]), world=file(v["world"]),
+            checked_preset=None if v["checked_preset"] is None else file(v["checked_preset"])),
+        texts=()),
     ("flir_config.activation", "item_randomiser_conflict"): Spec(
         "item_randomiser_conflict", lambda v, d: {"game": str(v["game"])}, paths=("game",)),
     ("flir_config.activation", "validate_runtime"): Spec(

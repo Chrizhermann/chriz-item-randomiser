@@ -51,6 +51,7 @@ pub mod original_registrations;
 pub mod campaigns;
 pub mod native_export;
 pub mod original_configuration;
+pub mod pool_rules;
 pub mod starts;
 pub mod activation;
 mod processes;

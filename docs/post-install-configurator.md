@@ -85,8 +85,10 @@ does not open a browser automatically, launch the game, rescan, or run WeiDU.
 Search all scanned items by name or resource ID; results show each item's
 type (ring, large sword, ...). A sole original is selected
 automatically. Check several original records to relocate several copies of the
-same item; unchecked originals stay in place. Each source shows its copy count;
-a finite shop record moves its full stock quantity. Recipient
+same item; unchecked originals stay in place. Each source shows its copy count and
+original shop stock (with shop stock controlled by your Shop Stock & Copy rules,
+defaulting to 1 copy per shop with 2+ minimum protection on single-shop scrolls, no global cap,
+anti-clumping spread across recipients, and Extended preset preloaded on first open). Recipient
 search includes the scanned names and script/resource aliases, with filters for
 creatures, containers and shops. Creature templates without a bound spawn and
 unfinished destination types are labelled as such. Reward slots allow several

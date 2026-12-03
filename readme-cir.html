@@ -16,7 +16,7 @@
 <h1>Chriz Item Randomiser</h1>
 <p><strong>Author:</strong> Christopher Hermann (<a href="https://github.com/Chrizhermann/chriz-item-randomiser">GitHub</a>).<br />
 <strong>Built on:</strong> <a href="https://github.com/FredrikLindgren/randomiser">Item Randomiser</a> by Fredrik Lindgren, also known as Wisp.<br />
-<strong>Version:</strong> 1.0.8 (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/releases">releases</a>).<br />
+<strong>Version:</strong> 1.0.9 (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/releases">releases</a>).<br />
 <strong>Languages:</strong> English; Polish game texts where Item Randomiser has them. The extended pools' reward texts and the texts of the options &ldquo;Include Kangaxx items&rdquo; and &ldquo;Cursed disguise item&rdquo; also in German. In other game languages these options show their English texts, and the quests that show reward texts stay out of the extended pools (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/blob/main/docs/translating-reward-texts.md">translations welcome</a>).</p>
 
 <h2>Overview</h2>
@@ -60,6 +60,14 @@
 
 <h2>Version history</h2>
 <ul>
+  <li><strong>1.0.9</strong> (2026-12-03): flexible shop-stock &amp; copy rules, Extended default preset, anti-clumping, and a streamlined one-click configurator UI with a Quick Tour. Install CIR again (or re-apply your preset in <code>cir-configurator.exe</code>) to use these features in new adventures; existing saves keep their randomisation.
+    <ul>
+      <li>Starts directly with the recommended <strong>Extended</strong> pools and a Quick Setup bar for campaign options and minimum scroll spell level.</li>
+      <li>Configurable <strong>Shop Stock &amp; Copy Limits</strong> per category (Equipment, Wands, Spell Scrolls): <em>1 per shop</em> (default), <em>Up to 2 / 3</em>, <em>Full shop stock</em>, or <em>Keep in shop</em>, plus optional max run copies, per-item copy overrides, and smart scroll protection keeping at least 2 copies when a single shop stocked 2+.</li>
+      <li>Duplicates are spread across different recipients (anti-clumping), and a new spoiler-free Pool Overview shows item copy counts without location spoilers.</li>
+      <li>One-click <strong>Apply for next game</strong> works directly without a mandatory check step, and first-time visitors get an interactive 5-step walkthrough with <em>Skip tutorial</em>.</li>
+    </ul>
+  </li>
   <li><strong>1.0.8</strong> (2026-12-03): each randomised shop item row now adds one copy to the randomiser pool while removing the merchant's stock from the store, matching Wisp's Item Randomiser instead of duplicating multi-copy stacks such as Sorcerous Sundries' 10-wand and 20-scroll rows across the realm. The &ldquo;More Spell Shield scrolls&rdquo; option still places three copies. Install CIR again and re-apply your configuration in <code>cir-configurator.exe</code> to use this in new adventures; existing saves keep their randomisation.</li>
   <li><strong>1.0.7</strong> (2026-12-03): EE Fixpack compatibility for Bernard's special stock in the Copper Coronet, plus clearer installation instructions. Install CIR again and re-apply your preset in the configurator to use this in new adventures; existing saves keep their randomisation.
     <ul>

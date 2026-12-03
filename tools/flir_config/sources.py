@@ -50,7 +50,8 @@ PLAN_FIELDS = frozenset({"schema", "catalog_fingerprint", "world_fingerprint", "
 # copies of its moved rewards (duplicates.py).
 PLAN_OPTIONAL_FIELDS = frozenset({"replacements", "randomization", "original_template_id", "original_choices",
                                   "original_options", "original_fit_sha256", "target_registrations",
-                                  "spell_shield", "cursed_disguises", "duplicates"})
+                                  "spell_shield", "cursed_disguises", "duplicates",
+                                  "pool_rules", "source_quantities"})
 COVERAGE = "physical-records-and-bcs-dlg-hashes"
 KINDS = ("itm", "cre", "are", "sto", "bcs", "dlg", "spl")
 # The kinds whose records the scan reads. One it cannot read is left out.
@@ -752,6 +753,12 @@ def bind_profile(profile: dict, catalog: dict, world: dict, plan: dict, *,
     replacements = plan.get("replacements", {})
     if not isinstance(replacements, dict):
         raise ProfileError("Creature replacements must map source identities to item resrefs or blank")
+    if "pool_rules" in plan:
+        from .pool_rules import validate_pool_rules
+        validate_pool_rules(plan["pool_rules"], frozen["items"])
+    source_quantities = plan.get("source_quantities", {})
+    if not isinstance(source_quantities, dict):
+        raise ProfileError("Source quantities must map selected shop source identities to copy counts")
     catalog_items = {item["resref"]: item for item in catalog["items"]}
     if plan["schema"] != PLAN_SCHEMA or plan["catalog_fingerprint"] != catalog["fingerprint"] or plan["world_fingerprint"] != world["fingerprint"]:
         raise ProfileError("Binding plan is stale or unsupported; review against the current scans")
@@ -864,8 +871,15 @@ def bind_profile(profile: dict, catalog: dict, world: dict, plan: dict, *,
             if UNUSABLE_SOURCE.intersection(row["concerns"]):
                 raise ProfileError("Selected physical source is not a finite, unambiguous inventory record")
             selected_ids.add(identity)
-            selected_sources.append({"kind": "physical", "source": deepcopy(row),
-                                     "resource_sha256": indexes["resources"][row["resource"]]["sha256"]})
+            qty = source_quantities.get(identity, 1)
+            if identity in source_quantities:
+                if row["kind"] != "store" or type(qty) is not int or not 1 <= qty <= row["record"]["quantity"]:
+                    raise ProfileError("Shop source quantity must be between 1 and finite stock")
+            entry = {"kind": "physical", "source": deepcopy(row),
+                     "resource_sha256": indexes["resources"][row["resource"]]["sha256"]}
+            if qty != 1:
+                entry["quantity"] = qty
+            selected_sources.append(entry)
             if identity in replacements:
                 replacement = replacements[identity]
                 if row["kind"] not in ("cre-template", "embedded-cre", "container"):
@@ -888,7 +902,7 @@ def bind_profile(profile: dict, catalog: dict, world: dict, plan: dict, *,
                         raise ProfileError(f"Replacement item is absent: {replacement}")
                     selected_sources[-1]["replacement"] = {
                         "resref": replacement, "resource_sha256": replacement_hash}
-            reward_units += 1
+            reward_units += qty
         for identity in choice["registration_ids"]:
             row = registrations.get(identity)
             if row is None or row["item"] != item or identity in used_registrations:
@@ -906,6 +920,8 @@ def bind_profile(profile: dict, catalog: dict, world: dict, plan: dict, *,
         raise ProfileError("Unused source registrations must be removed from this binding plan")
     if set(replacements) - selected_ids:
         raise ProfileError("Replacement equipment refers to an unselected source")
+    if set(source_quantities) - selected_ids:
+        raise ProfileError("Source quantities must refer to selected store sources")
     copies = _bound_copies(plan, world, indexes, catalog_items, source_rows, selected_sources) \
         if present_original else []
     if "duplicates" in plan and not present_original:

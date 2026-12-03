@@ -197,11 +197,11 @@ def _validate_source(row: dict, *, spell_shield: dict | None = None) -> int:
     if kind == "store":
         stock = record.get("quantity")
         if (type(stock) is not int or not 1 <= stock <= 0xFFFFFFFF
-                or quantity not in (1, stock)
+                or not 1 <= quantity <= stock
                 or record.get("infinite_supply") is not False
                 or type(record.get("infinite_supply_flag")) is not int
                 or record["infinite_supply_flag"] != 0):
-            raise ProfileError("Campaign store quantity must be 1 or match finite stock")
+            raise ProfileError("Campaign store quantity must be between 1 and finite stock")
     elif quantity != 1:
         raise ProfileError("A physical non-store source contains one reward record")
     return quantity
@@ -248,11 +248,25 @@ def _validate_target(row: dict) -> int:
 def _validate_randomization(value: object, sources: list[dict], targets: list[dict]) -> None:
     metadata = _fields(value, {"sources", "targets", "loss_percent",
                                "unrandomized_percent"} |
-                       (set(value) & {"overflow", "row_filters"} if isinstance(value, dict) else set()),
+                       (set(value) & {"overflow", "row_filters", "item_caps", "spread_duplicates"}
+                        if isinstance(value, dict) else set()),
                        "randomization")
     overflow = metadata.get("overflow", False)
     if type(overflow) is not bool:
         raise ProfileError("Invalid randomization overflow flag")
+    if "spread_duplicates" in metadata and type(metadata["spread_duplicates"]) is not bool:
+        raise ProfileError("Invalid randomization spread_duplicates flag")
+    if "item_caps" in metadata:
+        caps = metadata["item_caps"]
+        source_items = {row["record"]["item"] for row in sources}
+        if not isinstance(caps, dict) or not caps:
+            raise ProfileError("Randomization item caps must map selected items to counts")
+        for key, cap in caps.items():
+            if not isinstance(key, str) or re.fullmatch(r"[a-z0-9#_-]{1,8}", key) is None:
+                raise ProfileError("Invalid item ID in randomization item caps")
+            if key not in source_items:
+                raise ProfileError("Randomization item cap must name a selected source item")
+            _integer(cap, "randomization item cap", 1, MAX_REWARD_UNITS)
     source_rows = {row["id"]: row for row in sources}
     target_rows = {row["id"]: row for row in targets}
     source_metadata, target_metadata = metadata["sources"], metadata["targets"]
@@ -512,7 +526,7 @@ def compile_campaign(profile: dict, catalog: dict, world: dict, plan: dict, *,
                     "resource_sha256": source["resource_sha256"]})
             continue
         body["sources"].append({"id": source["id"],
-            "quantity": 1,
+            "quantity": selected.get("quantity", 1),
             "record": deepcopy(source), "resource_sha256": selected["resource_sha256"]})
         if "replacement" in selected:
             body["sources"][-1]["replacement"] = deepcopy(selected["replacement"])

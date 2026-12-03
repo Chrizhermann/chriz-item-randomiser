@@ -1406,7 +1406,7 @@ pub const PLAN_FIELDS: [&str; 6] =
 /// and the record of what its fit made (`original_configuration::FIT_RECORD`),
 /// the metadata of its options (Spell Shield stock, cursed disguises) and the
 /// second copies of its moved rewards (duplicates.rs).
-pub const PLAN_OPTIONAL_FIELDS: [&str; 10] = [
+pub const PLAN_OPTIONAL_FIELDS: [&str; 12] = [
     "replacements",
     "randomization",
     "original_template_id",
@@ -1417,6 +1417,8 @@ pub const PLAN_OPTIONAL_FIELDS: [&str; 10] = [
     "spell_shield",
     "cursed_disguises",
     "duplicates",
+    "pool_rules",
+    "source_quantities",
 ];
 const ORIGINAL_PLAN_KEYS: [&str; 3] = ["original_template_id", "original_choices", "original_options"];
 pub const RUNTIME_REQUIREMENTS: [&str; 6] = [
@@ -1452,6 +1454,20 @@ pub fn bind_profile(profile: &Value, catalog: &Value, world: &Value, plan: &Valu
     let replacements = plan_fields.get("replacements").unwrap_or(&empty);
     let Some(replacements) = replacements.as_dict() else {
         return Err(Error::profile("Creature replacements must map source identities to item resrefs or blank"));
+    };
+    if let Some(rules) = plan_fields.get("pool_rules") {
+        let items_set: HashSet<&str> = frozen
+            .at("items")?
+            .as_list()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        crate::pool_rules::validate_pool_rules(rules, Some(&items_set))?;
+    }
+    let source_quantities = plan_fields.get("source_quantities").unwrap_or(&empty);
+    let Some(source_quantities) = source_quantities.as_dict() else {
+        return Err(Error::profile("Source quantities must map selected shop source identities to copy counts"));
     };
     let catalog_rows = catalog.at("items")?.as_list().map(Vec::as_slice).unwrap_or(&[]);
     let mut catalog_items: HashMap<&str, &Value> = HashMap::new();
@@ -1664,11 +1680,23 @@ pub fn bind_profile(profile: &Value, catalog: &Value, world: &Value, plan: &Valu
                 return Err(Error::profile("Selected physical source is not a finite, unambiguous inventory record"));
             }
             selected_ids.insert(identity.to_string());
+            let mut qty: i64 = 1;
+            if let Some(raw_qty) = source_quantities.get(identity) {
+                let is_store = row.at("kind")?.as_str() == Some("store");
+                let stock = row.get("record").and_then(|r| r.get("quantity")).and_then(Value::as_int).unwrap_or(0);
+                let Some(parsed) = raw_qty.as_int().filter(|&v| is_store && (1..=stock).contains(&v)) else {
+                    return Err(Error::profile("Shop source quantity must be between 1 and finite stock"));
+                };
+                qty = parsed;
+            }
             let resource = row.at("resource")?.as_str().unwrap_or("");
             let mut selected = crate::dict! {
                 "kind" => "physical", "source" => row.clone(),
                 "resource_sha256" => sha_of(world, &indexes, resource).cloned().ok_or_else(|| Error::key(resource))?,
             };
+            if qty != 1 {
+                selected.insert("quantity", qty);
+            }
             if let Some(replacement) = replacements.get(identity) {
                 let kind = row.at("kind")?.as_str().unwrap_or("");
                 if !["cre-template", "embedded-cre", "container"].contains(&kind) {
@@ -1709,7 +1737,7 @@ pub fn bind_profile(profile: &Value, catalog: &Value, world: &Value, plan: &Valu
             if row.at("kind")?.as_str() == Some("store") {
                 let _ = row.at("record")?.at("quantity")?;
             }
-            reward_units = reward_units.add(&Value::Int(1));
+            reward_units = reward_units.add(&Value::Int(qty));
         }
         for identity in registration_ids {
             let row = registration_index.get(identity).map(|position| registrations[*position].1);
@@ -1739,6 +1767,9 @@ pub fn bind_profile(profile: &Value, catalog: &Value, world: &Value, plan: &Valu
     }
     if replacements.keys().any(|identity| !selected_ids.contains(identity)) {
         return Err(Error::profile("Replacement equipment refers to an unselected source"));
+    }
+    if source_quantities.keys().any(|identity| !selected_ids.contains(identity)) {
+        return Err(Error::profile("Source quantities must refer to selected store sources"));
     }
     let copies = if present_original {
         bound_copies(plan_fields, world, &indexes, &catalog_items, source_rows, &selected_sources)?

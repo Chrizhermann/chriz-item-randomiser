@@ -34,9 +34,9 @@ DEFAULT_OPTIONS = {
     "loss_percent": 0,
     "unrandomized_percent": 0,   # component 510, source-bearing items only
 }
-# The default: Item Randomiser's lists with the standard pools, no items lost
-# (component 1100), the spell scrolls (530), the Flail of Ages heads (540) and the
-# randomised Tales of the Sword Coast tome (500); every other option off.
+# The default: Item Randomiser's extended lists, no items lost (component 1100),
+# the spell scrolls (530), the Flail of Ages heads (540) and the randomised
+# Tales of the Sword Coast tome (500); every other option off.
 RECOMMENDED_OPTIONS = DEFAULT_OPTIONS | {"scrolls": True, "flail_heads": True, "totsc_tome": True}
 # Preset campaigns: the tables of each part of the game a preset reads, in order.
 # Item Randomiser has tables for BG1 and BG2. The tables of each part stay apart
@@ -71,7 +71,7 @@ def recommended_preset(campaign: str) -> dict:
     """The default preset for a preset campaign (CAMPAIGNS)."""
     if campaign not in _PARTS:
         raise ValueError("Unknown campaign")
-    return {"id": f"{campaign}-original", "items": "standard", "targets": "standard",
+    return {"id": f"{campaign}-original", "items": "extended", "targets": "extended",
             "options": RECOMMENDED_OPTIONS.copy()}
 
 

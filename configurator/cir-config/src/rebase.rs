@@ -35,12 +35,13 @@ use crate::game_names::eet_names;
 use crate::json::{dumps_ascii, py_str, Dict, Value};
 use crate::original_catalog::{resolve_template, CARRIER_GOES_MISSING, NO_ROUTE};
 use crate::original_configuration::{
-    counted, fit_from, fit_special_places, fit_special_places_from, placeless_sources, unchanged, FIT_RECORD,
-    NO_PLACE_IN_TIER,
+    counted, fit_from, fit_special_places, fit_special_places_from, item_defaults, placeless_sources, unchanged,
+    FIT_RECORD, NO_PLACE_IN_TIER,
 };
 use crate::original_options::{spell_shield_randomized, spell_shield_spec};
 use crate::original_registrations::{target_record, SOURCE_ADAPTER};
 use crate::platform::preset_game;
+use crate::pool_rules::{apply_pool_rules, filter_resolved_template};
 use crate::prepared::applied;
 use crate::profiles::{validate_catalog, validate_profile, ItemIndex};
 use crate::py::lower;
@@ -52,9 +53,9 @@ use crate::sources::{
     validate_world, Scans, WorldIndex, DANGLING_INVENTORY, INVALID_INVENTORY, PLAN_FIELDS, PLAN_OPTIONAL_FIELDS,
     PLAN_SCHEMA, UNRESOLVED_STORAGE, UNUSABLE_SOURCE,
 };
-use crate::virtual_sources::ADAPTER_ID as VIRTUAL_ADAPTER;
+use crate::virtual_sources::{virtual_registration, ADAPTER_ID as VIRTUAL_ADAPTER};
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 // Why a choice is left out, beside the reasons a preset's fit gives.
@@ -372,11 +373,15 @@ impl<'a, 's> Carrier<'a, 's> {
     fn preset(&self, plan: &Value) -> Result<Fitted> {
         let template = text(plan, "original_template_id");
         let (choices, options) = (plan.at("original_choices")?, plan.at("original_options")?);
-        let key = dumps_ascii(&crate::list![template, choices.clone(), options.clone()], true);
+        let pool_rules = plan.get("pool_rules");
+        let key = dumps_ascii(
+            &crate::list![template, choices.clone(), options.clone(), pool_rules.cloned().unwrap_or(Value::Null)],
+            true,
+        );
         if let Some(fitted) = self.presets.borrow().get(&key) {
             return Ok(fitted.clone());
         }
-        let fitted = Rc::new(match self.fit_preset(template, choices, options) {
+        let fitted = Rc::new(match self.fit_preset(template, choices, options, pool_rules) {
             Ok(preset) => Ok(preset),
             Err(error) if error.is_value_error() => Err(error.message),
             Err(error) => return Err(error),
@@ -385,14 +390,14 @@ impl<'a, 's> Carrier<'a, 's> {
         Ok(fitted)
     }
 
-    fn fit_preset(&self, template: &str, choices: &Value, options: &Value) -> Result<Preset> {
+    fn fit_preset(&self, template: &str, choices: &Value, options: &Value, pool_rules: Option<&Value>) -> Result<Preset> {
         let game = preset_game(self.world, template)?;
         let names = match game {
             "eet" => Some(eet_names(&crate::paths::path_argument(self.world.at("game_root")?)?)?),
             _ => None,
         };
         let choice = |key: &str| choices.get(key).filter(|value| !value.is_null());
-        let resolved = match self.draft {
+        let mut resolved = match self.draft {
             Some(draft) => draft.clone(),
             None => resolve_template(
                 self.catalog,
@@ -405,8 +410,18 @@ impl<'a, 's> Carrier<'a, 's> {
                 names.as_ref(),
             )?,
         };
-        let fitted =
+        if let Some(rules) = pool_rules.filter(|v| !v.is_null()) {
+            resolved = filter_resolved_template(&resolved, rules, self.catalog)?;
+        }
+        let mut fitted =
             fit_from(self.catalog, self.world, &Value::from(template), Some(self.scans), &|_, _, _| Ok(resolved.clone()))?;
+        if let Some(rules) = pool_rules.filter(|v| !v.is_null()) {
+            let draft_pair = Value::Dict(crate::dict! {
+                "profile" => fitted.at("profile")?.clone(),
+                "plan" => fitted.at("plan")?.clone(),
+            });
+            fitted = apply_pool_rules(&draft_pair, rules, self.catalog, self.world, Some(self.scans), Some(&fitted))?;
+        }
         Preset::new(&resolved, &fitted)
     }
 
@@ -548,6 +563,25 @@ impl<'a, 's> Carrier<'a, 's> {
             && applied(text(self.world, "game_root"), "quest_pool")?
         {
             return Ok(Reward::Kept(identity.to_string(), Some(blpool_registration(self.world)?)));
+        }
+        if let Some(saved) = saved {
+            if saved.get("adapter_id").and_then(Value::as_str) == Some(VIRTUAL_ADAPTER) {
+                if let Some(selector) = saved.get("selector").and_then(Value::as_str) {
+                    if (selector.starts_with("extra:") || selector.contains(":extra:")) && self.items.contains(item) {
+                        let sha = self
+                            .items
+                            .row(self.catalog, item)
+                            .and_then(|r| r.get("sha256"))
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| Error::key(item))?;
+                        let want = BTreeSet::from([item.to_string()]);
+                        let charges = item_defaults(self.catalog, self.items, &want)?;
+                        let copies = saved.get("copies").and_then(Value::as_int).unwrap_or(1);
+                        let reg = virtual_registration(item, selector, copies, sha, &charges[item])?;
+                        return Ok(Reward::Kept(identity.to_string(), Some(reg)));
+                    }
+                }
+            }
         }
         Ok(Reward::LeftOut(NOT_AVAILABLE.into()))
     }
@@ -876,8 +910,51 @@ impl<'a, 's> Carrier<'a, 's> {
             // for its special places.
             fields.remove("target_registrations");
         }
-        if let Some(rules) = rules {
+        if let Some(mut rules) = rules {
+            if let Some(caps) = rules
+                .get_mut("item_caps")
+                .and_then(Value::as_dict_mut)
+            {
+                caps.retain(|k, _| items.contains(k));
+                if caps.is_empty() {
+                    if let Some(rdict) = rules.as_dict_mut() {
+                        rdict.remove("item_caps");
+                    }
+                }
+            }
             fields.insert("randomization", rules);
+        }
+        if let Some(sq) = plan.get("source_quantities").and_then(Value::as_dict) {
+            let mut rebased_sq = Dict::new();
+            let kept_records: HashSet<&str> =
+                sources.iter().flat_map(|choice| choice.get("source_ids").into_iter().flat_map(texts_of)).collect();
+            for (old_id, qty_val) in sq.iter() {
+                if let (Some(now_id), Some(qty)) = (moves.get(old_id), qty_val.as_int()) {
+                    if kept_records.contains(now_id.as_str()) {
+                        if let Some(src) = self.index.source(self.world, now_id) {
+                            if src.get("kind").and_then(Value::as_str) == Some("store") {
+                                let stock = src.at("record")?.at("quantity")?.as_int().unwrap_or(1);
+                                let clamped = qty.min(stock);
+                                if clamped > 1 {
+                                    rebased_sq.insert(now_id.as_str(), clamped);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if rebased_sq.is_empty() {
+                fields.remove("source_quantities");
+            } else {
+                fields.insert("source_quantities", Value::Dict(rebased_sq));
+            }
+        }
+        if let Some(pr) = plan.get("pool_rules") {
+            let mut rebased_pr = pr.clone();
+            if let Some(ic) = rebased_pr.get_mut("item_copies").and_then(Value::as_dict_mut) {
+                ic.retain(|k, _| items.contains(k));
+            }
+            fields.insert("pool_rules", rebased_pr);
         }
         let fresh = preset.map_or(plan, |preset| &preset.plan);
         let records: HashSet<&str> =
