@@ -16,7 +16,7 @@
 <h1>Chriz Item Randomiser</h1>
 <p><strong>Author:</strong> Christopher Hermann (<a href="https://github.com/Chrizhermann/chriz-item-randomiser">GitHub</a>).<br />
 <strong>Built on:</strong> <a href="https://github.com/FredrikLindgren/randomiser">Item Randomiser</a> by Fredrik Lindgren, also known as Wisp.<br />
-<strong>Version:</strong> 1.0.5 (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/releases">releases</a>).<br />
+<strong>Version:</strong> 1.0.6 (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/releases">releases</a>).<br />
 <strong>Languages:</strong> English; Polish game texts where Item Randomiser has them. The extended pools' reward texts and the texts of the options &ldquo;Include Kangaxx items&rdquo; and &ldquo;Cursed disguise item&rdquo; also in German. In other game languages these options show their English texts, and the quests that show reward texts stay out of the extended pools (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/blob/main/docs/translating-reward-texts.md">translations welcome</a>).</p>
 
 <h2>Overview</h2>
@@ -31,7 +31,7 @@
 <p>The optional components below need neither: they also install on Baldur's Gate II: Enhanced Edition, and the scroll component on Baldur's Gate: Enhanced Edition as well.</p>
 
 <h2>Installation</h2>
-<p>Extract the archive into the game folder so the <code>cir</code> folder is beside <code>chitin.key</code>, then run <code>setup-cir</code>. The Windows package (the archive whose name ends in <code>-windows.zip</code>) contains <code>setup-cir.exe</code>, a copy of WeiDU, and the configurator; with the mod archive alone, supply a current WeiDU executable as <code>setup-cir</code>. Install CIR after every mod that changes the user interface or the new-game template (<code>UI.MENU</code>, <code>BALDUR.GAM</code>).</p>
+<p>Extract the archive into the game folder (the folder containing <code>chitin.key</code>, keeping the <code>cir</code> subfolder intact), then run <code>setup-cir</code>. The Windows package (the archive whose name ends in <code>-windows.zip</code>) contains <code>setup-cir.exe</code>, a copy of WeiDU, and the configurator; with the mod archive alone, supply a current WeiDU executable as <code>setup-cir</code>. Install CIR after every mod that changes the user interface or the new-game template (<code>UI.MENU</code>, <code>BALDUR.GAM</code>).</p>
 <p>The quest and conversation changes CIR relies on are made when it is installed and removed when it is uninstalled. They only take effect in adventures whose settings use them. If another mod changed one of those files so that the change cannot be made safely, the installer says so, leaves the file as it is, and the configurator does not offer what depends on it.</p>
 
 <h2>Optional components</h2>
@@ -60,6 +60,12 @@
 
 <h2>Version history</h2>
 <ul>
+  <li><strong>1.0.6</strong> (2026-12-03): EE Fixpack compatibility for Bernard's special stock in the Copper Coronet, plus clearer installation instructions. Install CIR again and re-apply your preset in the configurator to use this in new adventures; existing saves keep their randomisation.
+    <ul>
+      <li>When EE Fixpack's Bernard store consolidation is installed (moving Bernard's post-Hendak stock out of <code>BERNARD2.STO</code> into <code>AR0406.BCS</code>), all eleven CIR-listed weapons and scrolls are randomised again instead of remaining fixed in Bernard's quest script.</li>
+      <li>With EE Fixpack installed, Extended-pool shop rewards placed in Bernard's special store now wait until Hendak is freed and Lehtinan is dealt with instead of appearing in Bernard's Day-1 stock.</li>
+    </ul>
+  </li>
   <li><strong>1.0.5</strong> (2026-12-02): smoother play in randomised adventures, simpler handling of unreached places, and broader mod compatibility for quest conversations and creature places. Install CIR again and re-apply your preset in the configurator to use the newly available creature places in new adventures; existing saves keep their randomisation.
     <ul>
       <li>Places outside the current area now wait until the party enters another area instead of re-checking every two seconds, removing periodic frame-time spikes in large campaigns.</li>

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import defaultdict
 import re
 
-from . import chapter3
+from . import bernard_store, chapter3
 from .game_names import EetNames, convert_resource, eet_names
 from .mode2_rewards import DESTROY_GATES, SOURCE_REWARDS, TARGET_REWARDS, target_spec
 from .container_rewards import (TARGETS as CONTAINER_TARGETS, target_spec as container_spec,
@@ -126,6 +126,11 @@ def chapter3_place(row: dict) -> bool:
     BG2 table (chapter3.py)."""
     return (isinstance(row, dict) and row.get("campaign") == "bg2" and row.get("target") == chapter3.TARGET
             and row.get("area") == "blank" and isinstance(row.get("id"), str) and _authored_mode2_target(row))
+
+
+def is_bernard_store_target(row: object) -> bool:
+    """Whether <row> is one of Bernard's extended shop target rows in bernard2.sto."""
+    return isinstance(row, dict) and row.get("id") in bernard_store.TARGET_IDS and _authored_mode2_target(row)
 
 
 def _preset_mode2_place(row: dict) -> str | None:
@@ -418,6 +423,13 @@ def _resolve_source(row: dict, catalog_items: set[str], resources: set[str],
     if not matches:
         if candidates:
             row["binding_problem"] = row["binding_problem"] or "source-selector-not-matched"
+        elif bernard_store.is_bernard_source_row(row) and bernard_store.RESOURCE in resources:
+            row["source_resource"] = bernard_store.RESOURCE
+            row["adapter"] = "scripted"
+            if bernard_store.RESOURCE in unreadable:
+                _unreadable_source(row)
+                return
+            row["binding_problem"] = row["binding_problem"] or "scripted-source-requires-adapter"
         else:
             row["available"] = False
             row["availability_reason"] = "original-source-has-no-matching-record"

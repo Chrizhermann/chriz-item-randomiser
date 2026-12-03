@@ -35,12 +35,14 @@ EEex):
 
 ### Simple Install & Configurator Quick Start
 
-1. Download `cir-v1.0.5-windows.zip` (or the latest `cir-v<version>-windows.zip`) from
+1. Download `cir-v1.0.6-windows.zip` (or the latest `cir-v<version>-windows.zip`) from
    **[Latest Release](https://github.com/Chrizhermann/chriz-item-randomiser/releases/latest)**
-   (Item Randomiser `8.x` stays on the `item-randomiser-8.x` branch; for the mod-only archive
-   `cir-v<version>.zip`, supply WeiDU as `setup-cir`).
-2. Extract into your game directory so `cir/` sits beside `chitin.key`, then run
-   `setup-cir.exe` **after** mods that modify `UI.MENU` or `BALDUR.GAM`.
+   (do not use GitHub's `Code -> Download ZIP` source archive; Item Randomiser `8.x` stays on the
+   `item-randomiser-8.x` branch, and for the mod-only archive `cir-v<version>.zip` supply WeiDU as
+   `setup-cir`).
+2. Extract the archive into your game folder (the folder containing `Baldur.exe` and `chitin.key`,
+   keeping the `cir/` subfolder intact), then run `setup-cir.exe` **after** mods that modify
+   `UI.MENU` or `BALDUR.GAM`.
 3. Installing writes no randomisation until configured: close the game after your full mod
    stack is installed and double-click `cir/cir-configurator.exe` (needs no Python).
 4. Click **Start from a preset** (`(1)`) in the top toolbar:

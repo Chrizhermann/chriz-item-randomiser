@@ -12,7 +12,9 @@ use crate::error::{Error, ErrorKind, Result, CHANGED_SINCE_SCAN};
 use crate::game_text::{paired, text_files, unpaired};
 use crate::json::{parse_lenient, py_str, utf8_error_message, Dict, Value};
 use crate::mode2_rewards::Naming;
-use crate::original_catalog::{chapter3_place, container_target_spec, mode2_route_source, mode2_route_target};
+use crate::original_catalog::{
+    chapter3_place, container_target_spec, is_bernard_store_target, mode2_route_source, mode2_route_target,
+};
 use crate::platform::game_platform;
 use crate::reward_copies::RewardCopies;
 use crate::reward_routes::{reward_routes, RewardRoutes};
@@ -25,8 +27,9 @@ use crate::py::{lower, upper};
 use crate::resources::{resource_type, sha256_hex, GameResources, Tlk};
 use crate::sources::{validate_world, Scans, WorldIndex, DANGLING_INVENTORY, INVALID_INVENTORY, UNRESOLVED_STORAGE};
 use crate::{
-    chapter3, container_rewards, creature_inventory, cursed_disguises, group_recipients, mode2_rewards,
-    original_options, paths, quest_options, quest_rewards, scripted_sources, spell_rewards, store_inventory,
+    bernard_store, chapter3, container_rewards, creature_inventory, cursed_disguises, group_recipients,
+    mode2_rewards, original_options, paths, quest_options, quest_rewards, scripted_sources, spell_rewards,
+    store_inventory,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -287,6 +290,14 @@ impl<'a> Compiler<'a> {
 
     fn gives(&mut self, name: &str) -> Result<bool> {
         self.routes()?.gives(name)
+    }
+
+    fn require_bernard_source(&mut self, source_id: &str) -> Result<()> {
+        self.routes()?.require_bernard_source(source_id)
+    }
+
+    fn bernard_open_gated(&mut self) -> Result<bool> {
+        self.routes()?.bernard_open_gated()
     }
 
     fn key_spell_hash(&mut self) -> Result<String> {
@@ -717,7 +728,8 @@ impl<'a> Compiler<'a> {
             // Reward route bytes are recognised below (reward_routes) and
             // again by the export, before writing any output.
             let ok = self.scanned_hash(resource)?.py_eq(selected.at("resource_sha256")?)
-                || mode2_rewards::resource_rewards().contains_key(resource);
+                || mode2_rewards::resource_rewards().contains_key(resource)
+                || resource == bernard_store::RESOURCE;
             require(ok, || format!("Authored source changed since the scan: {identity}"))?;
         } else if kind == "scripted" {
             require(applied(&self.game_root, "quest_pool")?, || {
@@ -911,6 +923,26 @@ impl<'a> Compiler<'a> {
             for resource in &resources {
                 self.use_route(resource.as_str().unwrap_or(""))?;
             }
+            self.use_resource(&item_resource)?;
+            return Ok(());
+        }
+        if kind == "authored-source" && resource == bernard_store::RESOURCE {
+            let spec = bernard_store::source_spec(identity)?;
+            let ok = bernard_store::is_bernard_source_row(source.at("authored")?)
+                && source.at("item")?.py_eq(entry(&spec, "item")?)
+                && record.at("resref")?.py_eq(entry(&spec, "item")?)
+                && record.at("expiration")?.py_eq(&Value::Int(0))
+                && record.at("flags")?.py_eq(&Value::Int(0));
+            require(ok, || format!("The Bernard store source differs from its route: {identity}"))?;
+            self.require_bernard_source(identity)?;
+            let mut endpoint = crate::dict! {"kind" => "guarded-script", "adapter_id" => bernard_store::ADAPTER_ID};
+            for key in ["quest", "resource", "selected_global", "consumed_global"] {
+                endpoint.insert(key, entry(&spec, key)?.clone());
+            }
+            endpoint.insert("payload", record.clone());
+            endpoint.insert("identity", source_identity()?);
+            self.sources.insert(identity, endpoint);
+            self.use_route(bernard_store::RESOURCE)?;
             self.use_resource(&item_resource)?;
             return Ok(());
         }
@@ -1665,7 +1697,12 @@ impl<'a> Compiler<'a> {
             })?;
             let resource = text(target, "resource")?;
             self.use_resource(resource)?;
-            let endpoint = crate::dict! {"kind" => "store", "store" => tail(resource, 4), "identity" => target_identity()?};
+            let mut endpoint = crate::dict! {"kind" => "store", "store" => tail(resource, 4), "identity" => target_identity()?};
+            if authored && is_bernard_store_target(selected.at("record")?.at("selector")?)? && self.bernard_open_gated()? {
+                self.use_route(bernard_store::RESOURCE)?;
+                endpoint.insert("open_global", bernard_store::OPEN_GLOBAL);
+                endpoint.insert("reward_resource", bernard_store::RESOURCE);
+            }
             self.targets.insert(identity, endpoint);
             return Ok(());
         }
@@ -2618,6 +2655,9 @@ pub fn export_native(
                 if mode2_rewards::resource_rewards().contains_key(resource) {
                     own_patch = mode2_rewards::own_patch(resource, &data, naming)?;
                 }
+                if *resource == bernard_store::RESOURCE {
+                    own_patch = bernard_store::own_patch(&data)?;
+                }
                 if container_rewards::resource_targets().contains_key(resource) {
                     own_patch = container_rewards::own_patch(resource, &data)?;
                 }
@@ -2854,6 +2894,18 @@ pub fn export_native(
         }
         mode2_patches.insert(resource.to_string(), patched);
     }
+    if routed.contains(bernard_store::RESOURCE) {
+        let data = resource_bytes.get(bernard_store::RESOURCE).ok_or_else(|| Error::key(bernard_store::RESOURCE))?;
+        let patched = bernard_store::patch_script(data)?;
+        pending.insert("resource-overrides/AR0406.BCS", patched.clone());
+        for (key, native) in compiled.iter_mut() {
+            let hashes = hashes_mut(native);
+            if hashes.contains_key("AR0406.BCS") && routed_by[key].contains(bernard_store::RESOURCE) {
+                hashes.insert("AR0406.BCS", sha256_hex(&patched));
+            }
+        }
+        mode2_patches.insert(bernard_store::RESOURCE.to_string(), patched);
+    }
     // A revision that needs only the installer's version of a quest script
     // records that version, whichever the game has.
     for (key, native) in compiled.iter_mut() {
@@ -2994,7 +3046,7 @@ pub fn export_native(
                 "guarded-script" => {
                     let raw = bytes_of(resource)?;
                     match text(compiled_source, "adapter_id")? {
-                        "mode2-reward-v1" => {
+                        "mode2-reward-v1" | bernard_store::ADAPTER_ID => {
                             let (kind, name) = resource.split_once(':').unwrap_or((resource, ""));
                             let patched = mode2_patches.get(resource).ok_or_else(|| Error::key(resource))?.clone();
                             pending.insert(format!("{base}.patched.{kind}"), patched.clone());

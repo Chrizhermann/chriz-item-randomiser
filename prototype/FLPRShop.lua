@@ -100,6 +100,9 @@ function Shop:inspect_target(endpoint)
     local session=network and network.m_bConnectionEstablished
     if session==nil or (session~=0 and session~=false) then return nil,'SHOP_MULTIPLAYER_UNSUPPORTED' end
     if not api.EEex_Sprite_GetInPortrait(0) then return nil,'OWNER_MISSING' end
+    if endpoint and endpoint.open_global and api.EEex_GameState_GetGlobalInt(endpoint.open_global)~=1 then
+        return nil,'QUEST_NOT_CLAIMED'
+    end
     return true
 end
 

@@ -14,6 +14,19 @@ local QUESTS = {
     ['original-source:bg2:mode2:item:69'] = {quest='key',resource='spl:spin621',
         selected='FLPR_QKEY',consumed='FLPR_XKEY',adapter='spell-key-v1',extension='SPL'},
 }
+local BERNARD_ROWS = {
+    ['original-source:bg2:base:item:39'] = 'B39',
+    ['original-source:bg2:base:item:52'] = 'B52',
+    ['original-source:bg2:base:item:78'] = 'B78',
+    ['original-source:bg2:base:item:103'] = 'B103',
+    ['original-source:bg2:base:item:116'] = 'B116',
+    ['original-source:bg2:mode2:item:13'] = 'M13',
+    ['original-source:bg2:mode2:item:195'] = 'M195',
+    ['original-source:bg2:mode2:item:239'] = 'M239',
+    ['original-source:bg2:mode2:item:243'] = 'M243',
+    ['original-source:bg2:mode2:item:248'] = 'M248',
+    ['original-source:bg2:mode2:item:256'] = 'M256',
+}
 
 local function same(a,b)
     return a and b and a.resref==b.resref and a.expiration==b.expiration and a.flags==b.flags and
@@ -54,6 +67,12 @@ function Script.new(api,bundle,id,expected,extended,superseded)
             local suffix=(campaign=='bg1' and 'B1_' or 'M2_')..row
             spec={quest=name,resource=resource,extension=extension:upper(),adapter='mode2-reward-v1',
                 selected='FLPR_Q'..suffix,consumed='FLPR_X'..suffix}
+        end
+    elseif endpoint and endpoint.adapter_id=='bernard-store-v1' then
+        local suffix=BERNARD_ROWS[id]
+        if suffix then
+            spec={quest='ar0406',resource='bcs:ar0406',extension='BCS',adapter='bernard-store-v1',
+                selected='FLPR_QBER_'..suffix,consumed='FLPR_XBER_'..suffix}
         end
     end
     local legacy=source and source.record and source.record.adapter_id=='blpool-v1'

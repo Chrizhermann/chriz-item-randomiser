@@ -205,6 +205,15 @@ pub fn chapter3_place(row: &Value) -> Result<bool> {
     Ok(place && authored_mode2_target(row)?)
 }
 
+/// Whether `row` is one of Bernard's extended shop target rows in `bernard2.sto`.
+pub fn is_bernard_store_target(row: &Value) -> Result<bool> {
+    let target = row
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|identity| crate::bernard_store::TARGET_IDS.contains(&identity));
+    Ok(target && authored_mode2_target(row)?)
+}
+
 /// The original extended row of the place a preset's `.fl` row names: the
 /// one row of the original table with its target and area, as a preset's
 /// standard places take the endpoint of the same place (templates'
@@ -641,6 +650,16 @@ fn resolve_source(
     if matches.is_empty() {
         if !candidates.is_empty() {
             note_problem(row, "source-selector-not-matched");
+        } else if crate::bernard_store::is_bernard_source_row(&Value::Dict(row.clone()))
+            && scan.resources.contains(crate::bernard_store::RESOURCE)
+        {
+            row.insert("source_resource", crate::bernard_store::RESOURCE);
+            row.insert("adapter", "scripted");
+            if scan.unreadable.contains(crate::bernard_store::RESOURCE) {
+                unreadable_source(row);
+                return Ok(None);
+            }
+            note_problem(row, "scripted-source-requires-adapter");
         } else {
             row.insert("available", false);
             row.insert("availability_reason", "original-source-has-no-matching-record");

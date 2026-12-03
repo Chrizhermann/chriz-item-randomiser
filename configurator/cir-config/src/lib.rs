@@ -32,6 +32,7 @@ pub mod mode2_rewards;
 pub mod container_rewards;
 pub mod reward_copies;
 pub mod chapter3;
+pub mod bernard_store;
 pub mod reward_routes;
 pub mod duplicates;
 pub mod original_options;

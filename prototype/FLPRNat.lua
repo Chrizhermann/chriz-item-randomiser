@@ -203,7 +203,8 @@ function Native.new(api, fixture, seed, reward_payload)
                     "NATIVE_GUARDED_TEMPLATE_INVALID")
             elseif script_source then
                 assert((endpoint.adapter_id == "blpool-v1" or endpoint.adapter_id == "original-quest-v1" or
-                    endpoint.adapter_id == 'spell-key-v1' or endpoint.adapter_id == 'mode2-reward-v1') and endpoint.area == nil and
+                    endpoint.adapter_id == 'spell-key-v1' or endpoint.adapter_id == 'mode2-reward-v1' or
+                    endpoint.adapter_id == 'bernard-store-v1') and endpoint.area == nil and
                     endpoint.script_name == nil, "NATIVE_GUARDED_SCRIPT_INVALID")
             elseif store_source then
                 assert(resref(endpoint.store) and endpoint.area == nil and endpoint.script_name == nil and
@@ -211,7 +212,10 @@ function Native.new(api, fixture, seed, reward_payload)
                     integer(endpoint.quantity, 1, 4294967295), "NATIVE_GUARDED_STORE_INVALID")
             elseif store_target then
                 assert(resref(endpoint.store) and endpoint.area == nil and endpoint.script_name == nil and
-                    endpoint.x == nil and endpoint.y == nil, "NATIVE_STORE_TARGET_INVALID")
+                    endpoint.x == nil and endpoint.y == nil and
+                    (endpoint.open_global == nil or (endpoint.open_global == "FLPR_BERNARD" and
+                     type(api.EEex_GameState_GetGlobalInt) == "function")),
+                    "NATIVE_STORE_TARGET_INVALID")
             elseif kind == "targets" and endpoint.kind == "creature" and endpoint.script_name == nil then
                 -- A creature without a script name of its own in its area (the
                 -- engine's None, or one that other creatures there share) is
@@ -291,6 +295,7 @@ function Native.new(api, fixture, seed, reward_payload)
                     resref(endpoint.store), endpoint.record_index, endpoint.quantity
             elseif store_target then
                 copy.store = resref(endpoint.store)
+                copy.open_global = endpoint.open_global
             elseif endpoint.script_name == nil then
                 copy.area, copy.creature = resref(endpoint.area), resref(endpoint.creature_resource:sub(5))
             else

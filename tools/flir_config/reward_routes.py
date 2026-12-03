@@ -31,7 +31,7 @@ from collections import Counter
 import hashlib
 from pathlib import Path
 
-from . import chapter3, container_rewards, game_text, mode2_rewards, translations
+from . import bernard_store, chapter3, container_rewards, game_text, mode2_rewards, translations
 from .game_names import eet_names
 from .platform import game_platform
 from .profiles import ProfileError
@@ -87,6 +87,9 @@ class RewardRoutes:
         # or why it cannot be read; and that script.
         self._created: dict[str, Counter | str] = {}
         self._area_scripts: dict[str, str] = {}
+        self._has_bernard = bernard_store.RESOURCE in scanned
+        self._bernard: tuple[bool, str | None, dict[str, str]] = (
+            False, None, {item: f"AR0406.BCS does not add {item.upper()} to BERNARD2" for item in bernard_store.ITEMS})
         with GameResources(game_root, {kind: RESOURCE_TYPES[kind] for kind in ("bcs", "dlg", "lua", "are")}) as reader:
             present = {kind: set(reader.names(kind)) for kind in ("bcs", "dlg", "lua", "are")}
 
@@ -156,6 +159,19 @@ class RewardRoutes:
                 except ProfileError as exc:
                     self._created[resource] = str(exc)
             self.copies = RewardCopies(lambda name: read("dlg", name), scanned, **naming)
+            if self._has_bernard:
+                data = read("bcs", "ar0406")
+                if data is None:
+                    self.changed.add(bernard_store.RESOURCE)
+                else:
+                    try:
+                        own = bernard_store.own_patch(data)
+                    except ProfileError:
+                        own = True
+                    if not own and hashlib.sha256(data).hexdigest() != scanned[bernard_store.RESOURCE]:
+                        self.changed.add(bernard_store.RESOURCE)
+                    else:
+                        self._bernard = bernard_store.inspect_script(data)
         self.changed |= self.copies.changed
 
     def current(self) -> bool:
@@ -252,3 +268,23 @@ class RewardRoutes:
         prefix = str(container_rewards.container_error(target_id, ""))
         self._texts(container_rewards.TEXT_LINES if any(resource in container_rewards.TEXT_RESOURCES
                                                         for resource in spec["resources"]) else (), prefix)
+
+    def require_bernard_source(self, source_id: str) -> None:
+        """Raise unless Bernard's store item <source_id> in AR0406.BCS can be gated."""
+        spec = bernard_store.source_spec(source_id)
+        self._unchanged([bernard_store.RESOURCE])
+        _, _, reasons = self._bernard
+        if spec["item"] in reasons:
+            raise ProfileError("The Bernard store route in AR0406.BCS cannot be used: " + reasons[spec["item"]])
+
+    def bernard_open_gated(self) -> bool:
+        """Whether AR0406.BCS updates bernard2.sto after Lehtinan/Hendak, needing FLPR_BERNARD."""
+        if not self._has_bernard:
+            return False
+        self._unchanged([bernard_store.RESOURCE])
+        has_update, update_error, _ = self._bernard
+        if not has_update:
+            return False
+        if update_error is not None:
+            raise ProfileError("The Bernard store route in AR0406.BCS cannot be used: " + update_error)
+        return True

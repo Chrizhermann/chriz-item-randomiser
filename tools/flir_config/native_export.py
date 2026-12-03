@@ -45,7 +45,12 @@ from .reward_copies import RewardCopies
 from .game_text import GameTextError, paired, text_files, unpaired
 from .reward_routes import ChangedSinceScan, reward_routes
 from . import chapter3
-from .original_catalog import chapter3_place, container_target_spec, mode2_route_source, mode2_route_target
+from .bernard_store import (ADAPTER_ID as BERNARD_ADAPTER_ID, OPEN_GLOBAL as BERNARD_OPEN_GLOBAL,
+                            RESOURCE as BERNARD_RESOURCE, is_bernard_source_row,
+                            own_patch as own_bernard_patch, patch_script as patch_bernard_script,
+                            source_spec as bernard_source_spec)
+from .original_catalog import (chapter3_place, container_target_spec, is_bernard_store_target,
+                               mode2_route_source, mode2_route_target)
 from .special_places import place as special_place, unique as unique_place
 from .cursed_disguises import validate_cursed_disguise_spec, prepare_cursed_disguises
 from .duplicates import holdings
@@ -175,6 +180,16 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
         if not routes:
             routes.append(reward_routes(catalog, world))
         return routes[0].gives(name)
+
+    def require_bernard_source(source_id: str) -> None:
+        if not routes:
+            routes.append(reward_routes(catalog, world))
+        routes[0].require_bernard_source(source_id)
+
+    def bernard_open_gated() -> bool:
+        if not routes:
+            routes.append(reward_routes(catalog, world))
+        return routes[0].bernard_open_gated()
 
     def naming() -> dict:
         # The routes' items as the game names them (EET renames BG1's).
@@ -420,7 +435,7 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
             # Reward route bytes are recognised below (reward_routes.py) and
             # again by the export, before writing any output.
             _require(index["resources"][source["resource"]]["sha256"] == selected["resource_sha256"] or
-                     source["resource"] in MODE2_RESOURCES,
+                     source["resource"] in MODE2_RESOURCES or source["resource"] == BERNARD_RESOURCE,
                      f"Authored source changed since the scan: {identity}")
         elif source["kind"] == "scripted":
             _require(applied(world["game_root"], "quest_pool"),
@@ -525,6 +540,19 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
                 native["sources"][identity]["resources"] = resources
             for resource in resources:
                 use_route(resource)
+            use("itm:" + source["item"])
+            return
+        if source["kind"] == "authored-source" and source["resource"] == BERNARD_RESOURCE:
+            spec = bernard_source_spec(identity)
+            _require(is_bernard_source_row(source["authored"]) and source["item"] == spec["item"] and
+                     record["resref"] == spec["item"] and record["expiration"] == 0 and record["flags"] == 0,
+                     f"The Bernard store source differs from its route: {identity}")
+            require_bernard_source(identity)
+            native["sources"][identity] = {
+                "kind": "guarded-script", "adapter_id": BERNARD_ADAPTER_ID,
+                **{key: spec[key] for key in ("quest", "resource", "selected_global", "consumed_global")},
+                "payload": deepcopy(record), "identity": _digest({"source": selected})}
+            use_route(BERNARD_RESOURCE)
             use("itm:" + source["item"])
             return
         if source["kind"] == "authored-source":
@@ -989,8 +1017,13 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
             _require(target["selector"]["flags"] & 1,
                      f"Experimental native store target does not allow the player to buy: {identity}")
             use(target["resource"])
-            native["targets"][identity] = {"kind": "store", "store": target["resource"][4:],
-                                           "identity": _digest({"target": selected})}
+            endpoint = {"kind": "store", "store": target["resource"][4:],
+                        "identity": _digest({"target": selected})}
+            if authored and is_bernard_store_target(selected["record"]["selector"]) and bernard_open_gated():
+                use_route(BERNARD_RESOURCE)
+                endpoint["open_global"] = BERNARD_OPEN_GLOBAL
+                endpoint["reward_resource"] = BERNARD_RESOURCE
+            native["targets"][identity] = endpoint
             return
         if target["kind"] == "container":
             selector = target["selector"]
@@ -1304,6 +1337,8 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
                 # the scan holds nothing else that depends on them.
                 if resource in MODE2_RESOURCES:
                     own_patch = own_mode2_patch(resource, data, **naming)
+                if resource == BERNARD_RESOURCE:
+                    own_patch = own_bernard_patch(data)
                 if resource in CONTAINER_RESOURCES:
                     own_patch = own_container_patch(resource, data)
             _require(actual_hash == expected_hash or own_patch,
@@ -1421,6 +1456,13 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
         if resource in quest_scripts:
             installed, applied = _extended_scripts(resource)
             pending[installed], pending[applied] = installed_scripts[resource], patched
+    if BERNARD_RESOURCE in routed:
+        patched = patch_bernard_script(resource_bytes[BERNARD_RESOURCE])
+        mode2_patches[BERNARD_RESOURCE] = patched
+        pending["resource-overrides/AR0406.BCS"] = patched
+        for key, native in compiled.items():
+            if "AR0406.BCS" in native["resource_hashes"] and BERNARD_RESOURCE in routed_by[key]:
+                native["resource_hashes"]["AR0406.BCS"] = hashlib.sha256(patched).hexdigest()
     # A revision that needs only the installer's version of a quest script
     # records that version, whichever the game has.
     for key, native in compiled.items():
@@ -1499,7 +1541,7 @@ def export_native(store: Path, catalog: dict, world: dict, output: Path,
                 pending[base + f".duplicate-{number}.original.cre"] = resource_bytes[auxiliary["resource"]]
             if compiled_source["kind"] == "guarded-script":
                 raw = resource_bytes[source["resource"]]
-                if compiled_source["adapter_id"] == "mode2-reward-v1":
+                if compiled_source["adapter_id"] in ("mode2-reward-v1", BERNARD_ADAPTER_ID):
                     kind, name = source["resource"].split(":")
                     patched = mode2_patches[source["resource"]]
                     pending[base + ".patched." + kind] = patched

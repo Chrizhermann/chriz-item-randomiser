@@ -26,6 +26,7 @@
 //! The routes are recognised as the scanned game names their items (EET
 //! renames BG1's): [`RewardRoutes::naming`] says how, for the export too.
 
+use crate::bernard_store;
 use crate::chapter3;
 use crate::container_rewards;
 use crate::error::{Error, ErrorKind, Result, CHANGED_SINCE_SCAN};
@@ -67,6 +68,8 @@ pub struct RewardRoutes {
     created: HashMap<String, std::result::Result<BTreeMap<String, usize>, String>>,
     /// The own script of each chapter 3 area that has one in the game.
     area_scripts: HashMap<String, String>,
+    has_bernard: bool,
+    bernard: (bool, Option<String>, HashMap<String, String>),
     /// The files the resources were read from, with their identities then.
     files: Vec<(PathBuf, FileIdentity)>,
     /// The copies of the quest routes' reward replies in other dialogues.
@@ -126,6 +129,8 @@ impl RewardRoutes {
         let mut destroyed = HashMap::new();
         let mut created = HashMap::new();
         let mut area_scripts = HashMap::new();
+        let has_bernard = scanned.contains_key(bernard_store::RESOURCE);
+        let mut bernard = (false, None, bernard_store::default_reasons());
         let mut files: Vec<(PathBuf, FileIdentity)> = Vec::new();
         let mut known: HashSet<PathBuf> = HashSet::new();
         let (male, female) = game_text::text_files(game_root, language)?;
@@ -254,6 +259,22 @@ impl RewardRoutes {
                 created.insert(resource, found);
             }
             let copies = RewardCopies::new(&mut |name| read("dlg", name), &scanned, naming)?;
+            if has_bernard {
+                let Some(data) = read("bcs", "ar0406")? else {
+                    changed.insert(bernard_store::RESOURCE.to_string());
+                    return Ok((journal, copies));
+                };
+                let own = match bernard_store::own_patch(&data) {
+                    Ok(own) => own,
+                    Err(error) if error.kind == ErrorKind::Profile => true,
+                    Err(error) => return Err(error),
+                };
+                if !own && !scanned[bernard_store::RESOURCE].py_eq(&Value::from(sha256_hex(&data))) {
+                    changed.insert(bernard_store::RESOURCE.to_string());
+                } else {
+                    bernard = bernard_store::inspect_script(&data);
+                }
+            }
             Ok((journal, copies))
         })?;
         changed.extend(copies.changed.iter().cloned());
@@ -270,6 +291,8 @@ impl RewardRoutes {
             destroyed,
             created,
             area_scripts,
+            has_bernard,
+            bernard,
             files,
             copies,
         })
@@ -436,5 +459,31 @@ impl RewardRoutes {
         let prefix = container_rewards::container_error(target_id, "")?.message;
         let shows = resources.iter().any(|resource| container_rewards::TEXT_RESOURCES.contains(&resource.as_str()));
         self.texts(if shows { container_rewards::text_lines() } else { Vec::new() }, &prefix)
+    }
+
+    /// Fail unless Bernard's store item `source_id` in `AR0406.BCS` can be gated.
+    pub fn require_bernard_source(&self, source_id: &str) -> Result<()> {
+        let spec = bernard_store::source_spec(source_id)?;
+        let item = str_value(spec.get("item").ok_or_else(|| Error::key("item"))?);
+        self.unchanged(&[bernard_store::RESOURCE.to_string()])?;
+        if let Some(reason) = self.bernard.2.get(&item) {
+            return Err(Error::profile(format!("The Bernard store route in AR0406.BCS cannot be used: {reason}")));
+        }
+        Ok(())
+    }
+
+    /// Whether `AR0406.BCS` updates `bernard2.sto` after Lehtinan/Hendak, needing `FLPR_BERNARD`.
+    pub fn bernard_open_gated(&self) -> Result<bool> {
+        if !self.has_bernard {
+            return Ok(false);
+        }
+        self.unchanged(&[bernard_store::RESOURCE.to_string()])?;
+        if !self.bernard.0 {
+            return Ok(false);
+        }
+        if let Some(error) = &self.bernard.1 {
+            return Err(Error::profile(format!("The Bernard store route in AR0406.BCS cannot be used: {error}")));
+        }
+        Ok(true)
     }
 }
