@@ -565,7 +565,8 @@ local function bootstrap(Core,Host,Globals,text,options)
     EEex_GameState_AddDestroyedListener=function(fn) listeners.destroy=fn end
     EEex_Menu_AddAfterMainFileLoadedListener=function(fn) listeners.menus=fn end
     Infinity_GetClockTicks=function() return 100 end
-    Infinity_IsMenuOnStack=function(name) return name=="WORLD_ACTIONBAR" and f.world end
+    f.menus={}
+    Infinity_IsMenuOnStack=function(name) return (f.menus[name]==true) or (name=="WORLD_ACTIONBAR" and f.world) end
     Infinity_GetCurrentScreenName=function() return "world" end
     f.shown={}
     Infinity_DisplayString=function(message) f.shown[#f.shown+1]=message end
@@ -621,7 +622,8 @@ local function bootstrap(Core,Host,Globals,text,options)
     -- The engine's campaign state: CInfGame's campaign (a CAMPAIGN.2DA row, or
     -- nil) and its Black Pits, tutorial and Throne of Bhaal flags.
     f.campaign={name="BG1"}
-    EngineGlobals={g_pBaldurChitin={m_pObjectGame={m_worldTime={m_gameTime=0},
+    f.network={m_bConnectionEstablished=0,m_bIsHost=0}
+    EngineGlobals={g_pBaldurChitin={cNetwork=f.network,m_pObjectGame={m_worldTime={m_gameTime=0},
         m_sCurrentCampaign={m_pchData={get=function() return f.campaign.name or "" end}}}}}
     game={GetMissionPackInfoTBP=function() return f.campaign.tbp==true end,
         GetMissionPackInfo=function() return f.campaign.tutorial==true end,
@@ -629,11 +631,37 @@ local function bootstrap(Core,Host,Globals,text,options)
     startEngine={GetCampaign=function() return f.campaign.name and 3 or (f.campaign.tbp and 2 or 1) end,
         OnNewGameButtonClick=function()
             f.bootstrap_events[#f.bootstrap_events+1]="newgame"
+            if f.sync_destroy and listeners.destroy then listeners.destroy() end
             f.new_game_clicked=(f.new_game_clicked or 0)+1; f.chargen_mode=1
+        end,
+        OnCreatePartyButtonClick=function()
+            f.bootstrap_events[#f.bootstrap_events+1]="createparty"
+            if f.sync_destroy and listeners.destroy then listeners.destroy() end
+            f.create_party_clicked=(f.create_party_clicked or 0)+1
         end,
         OnImportCharacterButtonClick=function()
             f.bootstrap_events[#f.bootstrap_events+1]="import"
+            if f.sync_destroy and listeners.destroy then listeners.destroy() end
             f.import_clicked=(f.import_clicked or 0)+1; f.chargen_mode=7
+        end}
+    createPartyScreen={OnDoneButtonClick=function()
+            f.bootstrap_events[#f.bootstrap_events+1]="partydone"
+            f.party_done_count=(f.party_done_count or 0)+1
+            f.party_done_state=f.values.flpr_state; f.party_done_fresh=f.values.FLPR_FRESH
+            f.chargen_mode=1
+            return "party-done"
+        end}
+    connectionScreen={OnNewGameButtonClick=function()
+            f.bootstrap_events[#f.bootstrap_events+1]="mpnewgame"
+            f.mp_new_game_clicked=(f.mp_new_game_clicked or 0)+1
+        end}
+    f.mp_mode=1
+    multiplayerScreen={GetEngineState=function() return f.mp_mode end,
+        OnMainDoneButtonClick=function()
+            f.bootstrap_events[#f.bootstrap_events+1]="mpdone"
+            f.mp_done_count=(f.mp_done_count or 0)+1
+            f.mp_done_state=f.values.flpr_state; f.mp_done_fresh=f.values.FLPR_FRESH
+            return "mp-done"
         end}
     -- Character creation mode (CScreenCreateChar engine state) the last start began.
     createCharScreen={GetEngineState=function() return f.chargen_mode end,
@@ -1072,13 +1100,14 @@ function cases.bootstrap_import_character_captures_like_new_game(Core,Host,Globa
     assert(f.import_clicked==1 and f.root.NewGameIntent==nil)
 end
 -- A cancelled start leaves its intent behind. Character creation that no
--- hooked start began (the tutorial, pre-generating a character, party
--- creation) accepts unrandomised and drops it; restarting creation keeps it.
+-- hooked start began (the tutorial, pre-generating a character, unhooked MP)
+-- accepts unrandomised and drops it; finishing a party slot (mode 5) keeps the
+-- single-player intent for CreatePartyDone.
 function cases.bootstrap_only_the_begun_character_creation_captures(Core,Host,Globals,text)
     local others={
         {campaign={tutorial=true},mode=1},
         {mode=4},
-        {mode=5},
+        {mode=3},
         {campaign={name="SOD"},mode=1},
     }
     for _,other in ipairs(others) do
@@ -1091,6 +1120,14 @@ function cases.bootstrap_only_the_begun_character_creation_captures(Core,Host,Gl
         assert(f.root.AcceptCharacter(2)==2 and f.accept_count==1 and #f.popups==0)
         assert(f.values.flpr_state==nil and f.accepted_fresh==1 and f.root.NewGameIntent==nil)
     end
+    -- Entering PARTY_CREATION (mode 5) via NewGame keeps NewGameIntent across slots until CreatePartyDone.
+    local fp=bootstrap(Core,Host,Globals,text)
+    fp.next_pointer={schema="flir-next-v2",starts={BG1=fp.manifest.revision},main="BG1"}
+    fp.campaign={}; fp.root.NewGame(); fp.chargen_mode=5; fp.values.FLPR_FRESH=1
+    assert(fp.root.AcceptCharacter(-1)==-1 and fp.values.flpr_state==nil and fp.root.NewGameIntent~=nil)
+    assert(fp.root.CreatePartyDone()=="party-done" and fp.party_done_state==2 and fp.party_done_fresh==0)
+    -- Subsequent DIFFICULTY popup calls AcceptCharacter(2) and stays idempotent.
+    assert(fp.root.AcceptCharacter(2)==2 and fp.accepted_state==2 and fp.accepted_fresh==0)
     -- Without the engine's creation mode the campaign still tells starts apart.
     local f=bootstrap(Core,Host,Globals,text)
     createCharScreen.GetEngineState=nil
@@ -1214,6 +1251,110 @@ function cases.bootstrap_stops_held_capture_when_host_stops_or_world_changes(Cor
         assert(stopped==1 and polled==1)
         if boundary~="disabled" then assert(f.root.Held==nil) end
     end
+end
+function cases.bootstrap_create_party_direct_and_multiplayer_lifecycle(Core,Host,Globals,text)
+    -- 1) Direct SP Create Party (even if stale chargen_mode==4 remained from prior pregen).
+    local fg=bootstrap(Core,Host,Globals,text,{gate=true})
+    fg.chargen_mode=4; fg.values.FLPR_FRESH=1
+    fg.root.CreateParty(); assert(#fg.popups==0 and fg.create_party_clicked==1 and fg.root.NewGameIntent.kind=="party")
+    assert(fg.reset_calls==1 and #fg.gate_bundles==1)
+    fg.chargen_mode=5
+    assert(fg.root.AcceptCharacter(-1)==-1 and fg.values.flpr_state==nil)
+    assert(fg.root.CreatePartyDone()=="party-done" and #fg.prepare_calls==1 and fg.party_done_state==2 and fg.party_done_fresh==0)
+
+    local f=bootstrap(Core,Host,Globals,text)
+    f.chargen_mode=4; f.values.FLPR_FRESH=1
+    f.root.CreateParty(); assert(#f.popups==0 and f.create_party_clicked==1 and f.root.NewGameIntent.kind=="party")
+    -- Creating two custom slots (mode 5) passes straight through without capturing yet.
+    f.chargen_mode=5
+    assert(f.root.AcceptCharacter(-1)==-1 and f.root.AcceptCharacter(-1)==-1 and f.values.flpr_state==nil)
+    -- Clicking Done on PARTY_CREATION captures and prepares DIFFICULTY -> AcceptCharacter(2).
+    assert(f.root.CreatePartyDone()=="party-done" and f.party_done_state==2 and f.party_done_fresh==0)
+    assert(f.root.AcceptCharacter(2)==2 and f.accepted_state==2)
+    local clock=EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime
+    for i=1,25 do clock.m_gameTime=clock.m_gameTime+1; f.root.Poll() end
+    assert(f.root.Host.status=="complete" and f.values.flpr_done==1 and #f.shown==1)
+
+    -- 2) Abandoned direct Create Party (Backed out and entered Pregen mode 4): does not capture.
+    local fb=bootstrap(Core,Host,Globals,text)
+    fb.root.CreateParty(); fb.chargen_mode=4; fb.values.FLPR_FRESH=1
+    assert(fb.root.AcceptCharacter(2)==2 and fb.values.flpr_state==nil and fb.root.NewGameIntent==nil)
+
+    -- 3) Multiplayer Host New Game across async DestroyGame (awaiting_game), mode-3 slot creation,
+    --    MultiplayerDone pre-save capture, and SaveGame->DestroyGame->LoadGame world entry.
+    local fm=bootstrap(Core,Host,Globals,text)
+    fm.network.m_bConnectionEstablished=1; fm.network.m_bIsHost=1
+    fm.root.MultiplayerNewGame(); assert(fm.mp_new_game_clicked==1 and fm.root.NewGameIntent.awaiting_game==true)
+    -- Async CInfGame::NewGame calls DestroyGame once before opening MULTIPLAYER lobby.
+    fm.listeners.destroy(); assert(fm.root.NewGameIntent~=nil and fm.root.NewGameIntent.awaiting_game==false)
+    -- Creating custom MP party members (mode 3) keeps intent intact and does not capture prematurely.
+    fm.chargen_mode=3; fm.values.FLPR_FRESH=1
+    assert(fm.root.AcceptCharacter(-1)==-1 and fm.values.flpr_state==nil and fm.root.NewGameIntent~=nil)
+    -- Host clicks Start Game: captures before engine SaveGame->DestroyGame->LoadGame.
+    assert(fm.root.MultiplayerDone()=="mp-done" and fm.mp_done_state==2 and fm.mp_done_fresh==0)
+    assert(fm.root.NewGameIntent==nil and fm.root.Announce==fm.values.flpr_seed)
+    fm.listeners.destroy()
+    local mclock=EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime
+    for i=1,25 do mclock.m_gameTime=mclock.m_gameTime+1; fm.root.Poll() end
+    assert(fm.root.Host.status=="complete" and fm.values.flpr_done==1 and #fm.shown==1)
+
+    -- 4) MP Host Logout inside MULTIPLAYER clears intent, and loading an existing save skips capture without resetting SourceGate.
+    local fl=bootstrap(Core,Host,Globals,text,{gate=true})
+    fl.network.m_bConnectionEstablished=1; fl.network.m_bIsHost=1
+    fl.root.MultiplayerNewGame(); fl.listeners.destroy() -- consumes awaiting_game
+    fl.listeners.destroy() -- Logout in MULTIPLAYER lobby
+    assert(fl.root.NewGameIntent==nil)
+    fl.values.flpr_state=2; fl.values.FLPR_FRESH=0; fl.reset_calls=0
+    assert(fl.root.MultiplayerDone()=="mp-done" and (fl.reset_calls or 0)==0)
+    -- In-game arbitration (mode 2) is also a pass-through.
+    fl.values.flpr_state=0; fl.values.FLPR_FRESH=1; fl.mp_mode=2
+    assert(fl.root.MultiplayerDone()=="mp-done" and fl.mp_done_state==0)
+
+    -- 5) Pure MP Client stays quiescent: no Host polling, no stopped popup, scripts return safe values.
+    local fc=bootstrap(Core,Host,Globals,text,{allow_disabled=true})
+    fc.network.m_bConnectionEstablished=1; fc.network.m_bIsHost=0
+    fc.values.flpr_state=2; fc.world=true
+    fc.root.Poll()
+    assert(#fc.shown==0 and #fc.infos==0 and fc.root.Host.status=="waiting")
+    assert(FLPR_Transfer(nil, 1)==-1 and FLPR_Handover(nil, 1)==true and FLPR_Mark(nil, "FLPR_R1")==true)
+end
+function cases.bootstrap_sync_ondestroyed_during_start_and_mp_menu_stack(Core,Host,Globals,text)
+    -- Real 2.7.3.0 SP NewGame / CreateParty / ImportCharacter invoke DestroyGame synchronously
+    -- inside engine_call(); NewGameIntent must stay live after each call so capture succeeds.
+    for _, mode in ipairs({ "sp", "party", "import" }) do
+        local f=bootstrap(Core,Host,Globals,text)
+        f.sync_destroy=true; f.values.FLPR_FRESH=1
+        if mode=="sp" then
+            f.root.NewGame()
+            assert(f.root.NewGameIntent~=nil and f.root.NewGameIntent.kind=="sp")
+            assert(f.root.AcceptCharacter(2)==2 and f.accepted_state==2 and f.values.FLPR_FRESH==0)
+        elseif mode=="party" then
+            f.root.CreateParty()
+            assert(f.root.NewGameIntent~=nil and f.root.NewGameIntent.kind=="party")
+            f.chargen_mode=5
+            assert(f.root.AcceptCharacter(-1)==-1 and f.values.flpr_state==nil)
+            assert(f.root.CreatePartyDone()=="party-done" and f.party_done_state==2 and f.party_done_fresh==0)
+        else
+            f.root.ImportCharacter()
+            assert(f.root.NewGameIntent~=nil and f.root.NewGameIntent.kind=="import")
+            assert(f.root.AcceptCharacter(2)==2 and f.accepted_state==2 and f.values.FLPR_FRESH==0)
+        end
+    end
+
+    -- MP NewGame sets awaiting_game before engine_call(): async OnDestroyed before MULTIPLAYER opens
+    -- clears awaiting_game and keeps NewGameIntent, whereas OnDestroyed while MULTIPLAYER is open
+    -- (host logout) clears NewGameIntent immediately.
+    local fm=bootstrap(Core,Host,Globals,text)
+    fm.network.m_bConnectionEstablished=1; fm.network.m_bIsHost=1
+    fm.root.MultiplayerNewGame()
+    assert(fm.root.NewGameIntent~=nil and fm.root.NewGameIntent.kind=="mp" and fm.root.NewGameIntent.awaiting_game==true)
+    fm.listeners.destroy()
+    assert(fm.root.NewGameIntent~=nil and fm.root.NewGameIntent.awaiting_game==false)
+    fm.menus.MULTIPLAYER=true
+    fm.root.MultiplayerNewGame()
+    assert(fm.root.NewGameIntent~=nil and fm.root.NewGameIntent.awaiting_game==true)
+    fm.listeners.destroy()
+    assert(fm.root.NewGameIntent==nil)
 end
 return cases
 '''

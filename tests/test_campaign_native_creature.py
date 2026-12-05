@@ -317,6 +317,37 @@ function cases.dead_or_familiar_creatures_never_receive(N)
         assert(#f.calls == 0)
     end
 end
+function cases.coop_multiplayer_defers_remote_party_and_picks_local_member(N)
+    local f = setup(N)
+    f.api.EngineGlobals.g_pBaldurChitin.cNetwork = {
+        m_bConnectionEstablished = 1, m_bIsHost = 1, m_idLocalPlayer = 1
+    }
+    -- Party creature controlled by remote player (m_remotePlayerID=2) defers with TARGET_REMOTE_CONTROL.
+    f.creature.portrait = 2
+    f.creature.m_remotePlayerID = 2
+    local x, e = f.adapter:inspect_target(f.target_id); fail(x, e, "TARGET_REMOTE_CONTROL")
+    -- Non-party creature (portrait == -1) with m_remotePlayerID=0 is unaffected.
+    f.creature.portrait = -1
+    f.creature.m_remotePlayerID = 0
+    assert(f.adapter:inspect_target(f.target_id).accepts == 1)
+    -- Unmarked quest reward skips remote-controlled slot 0 and picks local slot 1.
+    local remote0 = f.sprite(301, "PARTY0", {}); remote0.portrait = 0; remote0.m_remotePlayerID = 2; remote0.m_id = 301
+    local local1 = f.sprite(302, "PARTY1", {}); local1.portrait = 1; local1.m_remotePlayerID = 1; local1.m_id = 302
+    f.objects[301], f.objects[302] = remote0, local1
+    f.ids[remote0], f.ids[local1] = 301, 302
+    local party = {[0]=remote0, [1]=local1}
+    f.api.EEex_Sprite_GetInPortrait = function(idx) return party[idx] end
+    f.fixture.targets["q:bg2600"] = {kind="quest", area="BG2600", identity=string.rep("d", 64),
+        event_global="FLPR_EQTEST"}
+    f.globals.FLPR_EQTEST = 1
+    f.adapter = N.new(f.api, f.fixture)
+    local qfound = assert(f.adapter:inspect_target("q:bg2600"))
+    assert(qfound.accepts == 1)
+    f.boundary()
+    local qcmd = f.command(1); qcmd.target_id = "q:bg2600"; qcmd.identity = string.rep("d", 64)
+    assert(f.adapter:execute(qcmd))
+    assert(f.queue[#f.queue].m_targetId == 302)
+end
 -- The audit of 2026-11-02 (finding 9): a creature target that joined the
 -- party waited for ever. It gets its reward in its backpack, as Item
 -- Randomiser's would be in its inventory, and the party holds it.

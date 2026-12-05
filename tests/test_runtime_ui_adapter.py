@@ -24,8 +24,12 @@ local function method(name)
     return function(self, ...) calls[#calls + 1] = {name, ...}; return name end
 end
 startEngine = {OnNewGameButtonClick = method("engine:new-game"),
+    OnCreatePartyButtonClick = method("engine:create-party"),
     OnImportCharacterButtonClick = method("engine:import")}
 createCharScreen = {AcceptCharacter = method("engine:accept")}
+createPartyScreen = {OnDoneButtonClick = method("engine:party-done")}
+connectionScreen = {OnNewGameButtonClick = method("engine:mp-new-game")}
+multiplayerScreen = {OnMainDoneButtonClick = method("engine:mp-done")}
 -- util.lua's popup and the string table it reads.
 uiStrings = {CANCEL_BUTTON = "Cancel"}
 popups = {}
@@ -37,8 +41,12 @@ end
 RUNTIME = r'''
 FLPR = {
     NewGame = function(...) calls[#calls + 1] = {"runtime:new-game", ...}; return "runtime:new-game" end,
+    CreateParty = function(...) calls[#calls + 1] = {"runtime:create-party", ...}; return "runtime:create-party" end,
     ImportCharacter = function(...) calls[#calls + 1] = {"runtime:import", ...}; return "runtime:import" end,
     AcceptCharacter = function(...) calls[#calls + 1] = {"runtime:accept", ...}; return "runtime:accept" end,
+    CreatePartyDone = function(...) calls[#calls + 1] = {"runtime:party-done", ...}; return "runtime:party-done" end,
+    MultiplayerNewGame = function(...) calls[#calls + 1] = {"runtime:mp-new-game", ...}; return "runtime:mp-new-game" end,
+    MultiplayerDone = function(...) calls[#calls + 1] = {"runtime:mp-done", ...}; return "runtime:mp-done" end,
 }
 '''
 # The shape of the dispatcher that mods built on DavidW's SFO library install
@@ -345,6 +353,69 @@ class UiAdapterTests(unittest.TestCase):
             with self.subTest(name):
                 results, calls = self.press(self.lua(module, io=False, loadfile=False))
                 self.assertEqual(calls, [("engine:new-game",), ("engine:accept", -1)])
+
+    def test_create_party_and_multiplayer_adapters_route_and_reopen_correctly(self):
+        menus = r'''
+        menus = {}
+        local function find(name)
+            for index = #menus, 1, -1 do if menus[index] == name then return index end end
+        end
+        function Infinity_IsMenuOnStack(name) return find(name) ~= nil end
+        function Infinity_PopMenu(name) local index = find(name); if index then table.remove(menus, index) end end
+        function Infinity_PushMenu(name) menus[#menus + 1] = name end
+        '''
+        # Without configuration, all new hooks pass directly to the engine.
+        for name, module in RUNTIMES:
+            with self.subTest(name, configured=False):
+                lua = self.lua(module, runtime=True)
+                self.assertEqual(lua.eval("FLPRUI_CreateParty(1)"), "engine:create-party")
+                self.assertEqual(lua.eval("FLPRUI_CreatePartyDone()"), "engine:party-done")
+                self.assertEqual(lua.eval("FLPRUI_MultiplayerNewGame()"), "engine:mp-new-game")
+                self.assertEqual(lua.eval("FLPRUI_MultiplayerDone(2)"), "engine:mp-done")
+                self.assertEqual(self.calls(lua), [
+                    ("engine:create-party", 1), ("engine:party-done",),
+                    ("engine:mp-new-game",), ("engine:mp-done", 2),
+                ])
+
+        # With configuration + runtime active, all route to FLPR handlers.
+        self.configure()
+        for name, module in RUNTIMES:
+            with self.subTest(name, configured=True, runtime=True):
+                lua = self.lua(module, runtime=True)
+                self.assertEqual(lua.eval("FLPRUI_CreateParty()"), "runtime:create-party")
+                self.assertEqual(lua.eval("FLPRUI_CreatePartyDone()"), "runtime:party-done")
+                self.assertEqual(lua.eval("FLPRUI_MultiplayerNewGame()"), "runtime:mp-new-game")
+                self.assertEqual(lua.eval("FLPRUI_MultiplayerDone(2)"), "runtime:mp-done")
+                self.assertEqual(self.calls(lua), [
+                    ("runtime:create-party",), ("runtime:party-done",),
+                    ("runtime:mp-new-game",), ("runtime:mp-done", 2),
+                ])
+
+            # Without runtime, CreateParty & MultiplayerNewGame show not_running with their respective Cancel menus.
+            with self.subTest(name, configured=True, runtime=False):
+                lua = self.lua(module)
+                lua.execute(menus)
+                lua.execute('menus = {"CONNECTION"}')
+                self.assertIsNone(lua.execute("return FLPRUI_MultiplayerNewGame()"))
+                # Pop CONNECTION as CHARGEN_DIFFICULTY does, then verify Cancel restores CONNECTION (not START_SP).
+                lua.execute('menus = {}')
+                mp_popup = lua.globals().popups[1]
+                self.assertEqual(mp_popup.text, lua.eval('FLPRUI_Text("not_running")'))
+                self.assertIsNotNone(mp_popup.cancel_func)
+                mp_popup.cancel_func()
+                stack = lua.globals().menus
+                self.assertEqual([stack[i] for i in range(1, len(stack) + 1)], ["CONNECTION"])
+                mp_popup.start()
+                self.assertEqual(self.calls(lua), [("engine:mp-new-game",)])
+                # Cancel after CreateParty reopens START.
+                lua.execute('menus = {}')
+                self.assertIsNone(lua.execute("return FLPRUI_CreateParty(9)"))
+                cp_popup = lua.globals().popups[2]
+                cp_popup.cancel_func()
+                stack = lua.globals().menus
+                self.assertEqual([stack[i] for i in range(1, len(stack) + 1)], ["START"])
+                cp_popup.start()
+                self.assertEqual(self.calls(lua)[-1], ("engine:create-party", 9))
 
 
 if __name__ == "__main__":

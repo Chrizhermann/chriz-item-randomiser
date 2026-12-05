@@ -134,6 +134,38 @@ menu
 }
 menu
 {
+\tname 'PARTY_CREATION'
+\tbutton
+\t{
+\t\ttext "DONE_BUTTON"
+\t\taction "createPartyScreen:OnDoneButtonClick()"
+\t}
+}
+menu
+{
+\tname 'MULTIPLAYER'
+\tbutton
+\t{
+\t\ttext "START_GAME_BUTTON"
+\t\taction "multiplayerScreen:OnMainDoneButtonClick(mulitplayerPreexistingDifficulty)"
+\t}
+\tbutton
+\t{
+\t\ttext "PERMISSIONS_BUTTON"
+\t\taction "multiplayerScreen:OnDoneButtonClick()"
+\t}
+}
+menu
+{
+\tname 'STORE_SCREEN'
+\tbutton
+\t{
+\t\ttext "DONE_BUTTON"
+\t\taction "storeScreen:OnMainDoneButtonClick(); characterScreen:OnDoneButtonClick()"
+\t}
+}
+menu
+{
 \tname 'CHARGEN_DIFFICULTY'
 \tbutton
 \t{
@@ -309,8 +341,12 @@ HOOKS = tuple((re.compile(rb"(function[ \t\r\n]+)?\b" + receiver + rb"[ \t]*:[ \
                adapter + b"(")
               for receiver, method, adapter in (
                   (b"startEngine", b"OnNewGameButtonClick", b"FLPRUI_NewGame"),
+                  (b"startEngine", b"OnCreatePartyButtonClick", b"FLPRUI_CreateParty"),
                   (b"startEngine", b"OnImportCharacterButtonClick", b"FLPRUI_ImportCharacter"),
-                  (b"createCharScreen", b"AcceptCharacter", b"FLPRUI_AcceptCharacter")))
+                  (b"createCharScreen", b"AcceptCharacter", b"FLPRUI_AcceptCharacter"),
+                  (b"createPartyScreen", b"OnDoneButtonClick", b"FLPRUI_CreatePartyDone"),
+                  (b"connectionScreen", b"OnNewGameButtonClick", b"FLPRUI_MultiplayerNewGame"),
+                  (b"multiplayerScreen", b"OnMainDoneButtonClick", b"FLPRUI_MultiplayerDone")))
 # The runtime's own files, which are never hooked.
 OWN_FILE = re.compile(r"(?:m_)?flpr", re.I)
 
@@ -1117,12 +1153,19 @@ def run_suite(args: argparse.Namespace) -> int:
         menu_in_override=True, gam_in_override=True,
         ini=b"[General]\nLuaPatchMode=REPLACE_INTERNAL_WITH_EXTERNAL",
         files={CAMPAIGN_DATA + "/next.lua": applied})
-    suite.check("OverrideUiModWithAppliedSettings_KeepsMultiplayerCall",
-                b"connectionScreen:OnNewGameButtonClick()" in (game.root / "override/UI.MENU").read_bytes())
+    suite.check("OverrideUiModWithAppliedSettings_HooksMultiplayerCall",
+                b"FLPRUI_MultiplayerNewGame()" in (game.root / "override/UI.MENU").read_bytes()
+                and b"storeScreen:OnMainDoneButtonClick()" in (game.root / "override/UI.MENU").read_bytes()
+                and b"characterScreen:OnDoneButtonClick()" in (game.root / "override/UI.MENU").read_bytes()
+                and b"multiplayerScreen:OnDoneButtonClick()" in (game.root / "override/UI.MENU").read_bytes())
 
     marked = gam([("CHAPTER", 0), ("FLPR_FRESH", 1)])
     suite.lifecycle("TemplateAlreadyMarked", MENU, marked, gam_written=False)
     suite.lifecycle("TemplateWithoutVariables", MENU, gam([]))
+    minimal_menu = (b"menu\r\n{\r\n\tname 'START_SP'\r\n\tbutton\r\n\t{\r\n\t\taction \"startEngine:OnNewGameButtonClick()\"\r\n"
+                    b"\t}\r\n}\r\nmenu\r\n{\r\n\tname 'CHARGEN'\r\n\tbutton\r\n\t{\r\n"
+                    b"\t\taction \"createCharScreen:AcceptCharacter(-1)\"\r\n\t}\r\n}\r\n")
+    suite.lifecycle("MinimalMenuWithoutCreatePartyOrMultiplayer", minimal_menu, DEFAULT_GAM)
 
     # Reinstalling an earlier mod makes WeiDU uninstall every later component
     # temporarily and install it again behind that mod.
@@ -1217,6 +1260,14 @@ def run_suite(args: argparse.Namespace) -> int:
          "UI.MENU", lines + 2, "s:OnImportCharacterButtonClick"),
         ("MenuCallAcrossLines", MENU + b"startEngine\r\n:OnNewGameButtonClick()\r\n", {},
          "UI.MENU", lines + 2, ":OnNewGameButtonClick"),
+        ("MenuCreatePartyByReference", MENU + b"local f = startEngine.OnCreatePartyButtonClick\r\n", {},
+         "UI.MENU", lines + 1, "startEngine.OnCreatePartyButtonClick"),
+        ("MenuPartyDoneByReference", MENU + b"local f = createPartyScreen.OnDoneButtonClick\r\n", {},
+         "UI.MENU", lines + 1, "createPartyScreen.OnDoneButtonClick"),
+        ("MenuMpNewGameByReference", MENU + b"local f = connectionScreen.OnNewGameButtonClick\r\n", {},
+         "UI.MENU", lines + 1, "connectionScreen.OnNewGameButtonClick"),
+        ("MenuMpDoneByReference", MENU + b"local f = multiplayerScreen.OnMainDoneButtonClick\r\n", {},
+         "UI.MENU", lines + 1, "multiplayerScreen.OnMainDoneButtonClick"),
         ("LuaAliasesAccept", MENU, {"M_ALIAS.lua": b"-- a UI mod\r\nlocal accept = createCharScreen.AcceptCharacter\r\n"},
          "M_ALIAS.LUA", 2, "createCharScreen.AcceptCharacter"),
         ("AliasAfterComment", MENU, {"M_ALIAS2.lua": b"--[[ a\r\nnote ]] local f = startEngine.OnNewGameButtonClick\r\n"},
@@ -1231,7 +1282,7 @@ def run_suite(args: argparse.Namespace) -> int:
         return data[:data.index(text)].count(b"\n") + 1
 
     for name, menu, override, file, line in (
-        ("MenuAlreadyHooked", patch_menu(MENU), {}, "UI.MENU", line_of(MENU, b"startEngine:OnNewGameButtonClick(")),
+        ("MenuAlreadyHooked", patch_menu(MENU), {}, "UI.MENU", line_of(MENU, b"startEngine:OnCreatePartyButtonClick(")),
         ("MenuPartlyHooked", MENU + b"FLPRUI_NewGame()\r\n", {}, "UI.MENU", lines + 1),
         ("LuaAlreadyHooked", SFO_MENU, {**SFO_FILES, "m_dw_osd.lua": patch_menu(SFO_DATA)}, "M_DW_OSD.LUA",
          line_of(SFO_DATA, b"\tcreateCharScreen:AcceptCharacter(arg1)")),

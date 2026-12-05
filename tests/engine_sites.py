@@ -35,6 +35,8 @@ SITES_266 = {
     "cur_registry_array": (0x402330, "488b1d49593200"),
     "shop_add_item_call": (0x28CA79, "e8e22cfcff"),
     "shop_after_call": (0x28CA7E, "488d8c2470010000"),
+    "shop_mp_add_item_call": (0x28C9C8, "e8932dfcff"),
+    "shop_mp_after_call": (0x28C9F0, "488d542460488b8990100000"),
     "shop_price": (0x24FB9A, "488d4f108bf0"),
     "shop_compress": (0x24F860, "488bd3488d8ea0000000"),
     "shop_merge": (0x24F487, "0f8582000000"),

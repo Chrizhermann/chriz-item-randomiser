@@ -31,10 +31,12 @@ from tests.engine_sites import load
 
 BASE, BUFFER, STORE, NODES, ROWS = 0x100000, 0x200000, 0x400000, 0x410000, 0x411000
 UI_NODES, UI_ROWS, SCREEN, CHITIN, ITEM = 0x420000, 0x421000, 0x430000, 0x440000, 0x450000
+SERVER_STORE, SERVER_NODES, SERVER_ROWS = 0x460000, 0x461000, 0x462000
 STACK, CODE, CALLBACK, SEPARATE = 0x800000, 0x900000, 0x980000, 0x980100
 SP = STACK + 0x8000
 HOOKS = {'price': 0x24FB9A, 'removed': 0x24F860,
-         'merge': 0x24F487, 'selection': 0x2E7E00}
+         'merge': 0x24F487, 'selection': 0x2E7E00,
+         'mp_before': 0x28C9C8, 'mp_after': 0x28C9F0}
 REGISTERS = (UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX, UC_X86_REG_RDX,
              UC_X86_REG_RSI, UC_X86_REG_RDI, UC_X86_REG_RBP, UC_X86_REG_RSP,
              UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_R10, UC_X86_REG_R11,
@@ -63,7 +65,7 @@ def emitted_hooks():
 class ShopMachine:
     def __init__(self):
         self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
-        for address, size in ((BUFFER, 0x10000), (STORE, 0x60000), (STACK, 0x10000),
+        for address, size in ((BUFFER, 0x10000), (STORE, 0x80000), (STACK, 0x10000),
                               (CODE, 0x90000), ((BASE+0x6650A0) & ~0xFFF, 0x1000)):
             self.uc.mem_map(address, size)
         self.ends, self.starts = {}, {}
@@ -99,6 +101,11 @@ class ShopMachine:
             self.q(node+16, ui)
             self.d(ui+0x10, 1); self.d(ui+0x18, index); self.d(ui+0x20, 375)
         self.link_stock([0, 1, 2])
+        self.ref(SERVER_STORE, 'SHOP')
+        for index in range(3):
+            self.ref(SERVER_ROWS+index*0x40, 'SYNTH001')
+            self.d(SERVER_ROWS+index*0x40+0x14, 1)
+        self.link_server_stock([0, 1, 2])
         self.q(BASE+0x6650A0, CHITIN); self.q(CHITIN+0x1118, SCREEN)
         self.q(SCREEN+0x7A0, STORE); self.q(SCREEN+0x6C8, UI_NODES)
 
@@ -128,6 +135,14 @@ class ShopMachine:
         for ordinal, index in enumerate(indices):
             self.q(NODES+index*0x20, NODES+indices[ordinal+1]*0x20 if ordinal+1<len(indices) else 0)
             self.q(NODES+index*0x20+16, self.row(index))
+
+    def link_server_stock(self, indices):
+        self.q(SERVER_STORE+0xA8, SERVER_NODES+indices[0]*0x20 if indices else 0)
+        self.q(SERVER_STORE+0xB0, SERVER_NODES+indices[-1]*0x20 if indices else 0)
+        self.d(SERVER_STORE+0xB8, len(indices))
+        for ordinal, index in enumerate(indices):
+            self.q(SERVER_NODES+index*0x20, SERVER_NODES+indices[ordinal+1]*0x20 if ordinal+1<len(indices) else 0)
+            self.q(SERVER_NODES+index*0x20+16, SERVER_ROWS+index*0x40)
 
     def _on_code(self, uc, address, _size, _data):
         if address == CALLBACK: self.callbacks += 1
@@ -218,6 +233,73 @@ class ShopRowAssemblyTests(unittest.TestCase):
         machine.d(old+0x10, 1)
         machine.remove(0); machine.link_stock([1, 2])
         self.assertTrue(select(0))  # Same row retains selection after compaction.
+
+    def test_mp_host_server_delivery_hooks_patch_tail_row(self):
+        machine = ShopMachine()
+        machine.q(BUFFER, 1)
+        machine.ref(BUFFER+8, 'SHOP'); machine.ref(BUFFER+16, 'SYNTH001')
+        machine.q(BUFFER+24, 0x0002000300040000)  # expiration + charges[1..3]
+        machine.d(BUFFER+32, 1)  # flags
+        machine.q(BUFFER+48, 1)
+        machine.run('mp_before', {UC_X86_REG_RCX: SERVER_STORE, UC_X86_REG_RDX: ITEM})
+        self.assertEqual(machine.q(BUFFER+40), 3)
+        self.assertEqual(machine.q(BUFFER+48), 2)
+        # Simulate CStore::AddItemExt appending tail row at index 3.
+        tail = SERVER_ROWS + 3*0x40
+        tail_node = SERVER_NODES + 3*0x20
+        machine.ref(tail, 'SYNTH001')
+        machine.q(SERVER_NODES+2*0x20, tail_node)
+        machine.q(tail_node+16, tail)
+        machine.q(SERVER_STORE+0xB0, tail_node)
+        machine.d(SERVER_STORE+0xB8, 4)
+        machine.run('mp_after', {})
+        self.assertEqual(machine.q(BUFFER+48), 3)
+        self.assertEqual(machine.q(BUFFER+64), 4)
+        self.assertEqual(machine.d(tail+16), 1)
+        self.assertEqual(machine.d(tail+20), 1)
+        self.assertEqual(machine.d(tail+24), 0)
+
+    def test_mp_host_double_compress_decrements_stock_once_and_updates_ui(self):
+        machine = ShopMachine()
+        machine.uc.mem_write(CHITIN+0x2C9, b'\x01\x01')  # m_bConnectionEstablished=1, m_bIsHost=1
+        # Simulate MP buy of row 0: CompressItems(serverStore) then CompressItems(m_pStore).
+        machine.d(SERVER_ROWS+0x14, 0)
+        machine.run('removed', {UC_X86_REG_RSI: SERVER_STORE, UC_X86_REG_RBX: SERVER_NODES,
+                                UC_X86_REG_RDI: SERVER_ROWS})
+        self.assertEqual([machine.q(machine.entry(i)+40) for i in range(2)], [1, 2])
+        self.assertEqual([machine.d(machine.ui(i)+0x18) for i in range(3)], [0, 1, 2])
+        self.assertEqual(machine.callbacks, 1)
+        machine.d(machine.row(0)+0x14, 0)
+        machine.run('removed', {UC_X86_REG_RSI: STORE, UC_X86_REG_RBX: NODES,
+                                UC_X86_REG_RDI: machine.row(0)})
+        # UI indices updated without double-decrementing entry stock or firing a second callback.
+        self.assertEqual([machine.q(machine.entry(i)+40) for i in range(2)], [1, 2])
+        self.assertEqual([machine.d(machine.ui(i)+0x18) for i in range(3)], [0xFFFFFFFF, 0, 1])
+        self.assertEqual([machine.d(machine.ui(i)+0x10) for i in range(3)], [0, 1, 1])
+        self.assertEqual(machine.callbacks, 1)
+        # Buying owned row 1 retires entry 0 and shifts entry 1 once across both calls.
+        machine.link_server_stock([1, 2]); machine.link_stock([1, 2])
+        machine.d(SERVER_ROWS+0x40+0x14, 0)
+        machine.run('removed', {UC_X86_REG_RSI: SERVER_STORE, UC_X86_REG_RBX: SERVER_NODES+0x20,
+                                UC_X86_REG_RDI: SERVER_ROWS+0x40})
+        machine.d(machine.row(1)+0x14, 0)
+        machine.run('removed', {UC_X86_REG_RSI: STORE, UC_X86_REG_RBX: NODES+0x20,
+                                UC_X86_REG_RDI: machine.row(1)})
+        self.assertEqual([machine.q(machine.entry(i)+24) for i in range(2)], [2, 1])
+        self.assertEqual([machine.q(machine.entry(i)+40) for i in range(2)], [0, 1])
+        self.assertEqual(machine.d(machine.ui(2)+0x18), 0)
+        self.assertEqual(machine.callbacks, 2)
+
+    def test_mp_client_compress_is_a_noop(self):
+        machine = ShopMachine()
+        machine.uc.mem_write(CHITIN+0x2C9, b'\x01\x00')  # m_bConnectionEstablished=1, m_bIsHost=0
+        machine.d(machine.row(1)+0x14, 0)
+        machine.run('removed', {UC_X86_REG_RSI: STORE, UC_X86_REG_RBX: NODES+0x20,
+                                UC_X86_REG_RDI: machine.row(1)})
+        self.assertEqual([machine.q(machine.entry(i)+24) for i in range(2)], [1, 1])
+        self.assertEqual([machine.q(machine.entry(i)+40) for i in range(2)], [2, 3])
+        self.assertEqual([machine.d(machine.ui(i)+0x18) for i in range(3)], [0, 1, 2])
+        self.assertEqual(machine.callbacks, 0)
 
 
 if __name__ == '__main__':

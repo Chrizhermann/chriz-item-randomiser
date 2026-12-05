@@ -76,6 +76,12 @@ Site.SPECS = {
     -- CInfGame::SetItemToStore: after the local AddItemExt call
     shop_after_call={at=16,pattern='488D8C2470010000498BD4E8????????488D8C2470010000E8????????488D8C2470010000',
         bytes='488d8c2470010000'},
+    -- CInfGame::SetItemToStore: multiplayer server-store AddItemExt call
+    shop_mp_add_item_call={at=12,pattern='4C8BCF458BC6498BD4498BC9E8????????EB0A488D4C2460',
+        bytes='e8????????'},
+    -- CInfGame::SetItemToStore: after the multiplayer server-store AddItemExt call (before ReleaseServerStore)
+    shop_mp_after_call={at=16,pattern='4038B8CA020000741A488B0D????????488D542460488B8990100000E8????????',
+        bytes='488d542460488b8990100000'},
     -- CStore::GetItemBuyValue: base price known
     shop_price={at=12,pattern='450FB6E8488BFAE8????????488D4F108BF0488D15????????E8????????',
         bytes='488d4f108bf0'},
@@ -99,9 +105,11 @@ Site.SPECS = {
 -- not bind cannot be checked this way; the matched code then has to do.
 Site.LAYOUT = {
     gate={{'CGameArea.m_resref',0x204},{'CStore.m_lInventory',0xA0},{'CRes.type',0x10},{'CRes.nSize',0x48}},
-    shop={{'CStore.m_lInventory',0xA0},{'CItem.cResRef',0x10},{'CBaldurChitin.m_pEngineStore',0x1118},
-        {'CScreenStore.m_pStore',0x7A0},{'CScreenStore.m_lStoreItems',0x6C0},
-        {'CScreenStoreItem.m_bSelected',0x10},{'CScreenStoreItem.m_nSlot',0x18}},
+    shop={{'CStore.m_lInventory',0xA0},{'CItem.cResRef',0x10},{'CBaldurChitin.cNetwork',0x218},
+        {'CNetwork.m_bConnectionEstablished',0xB1},{'CNetwork.m_bIsHost',0xB2},
+        {'CBaldurChitin.m_pEngineStore',0x1118},{'CScreenStore.m_pStore',0x7A0},
+        {'CScreenStore.m_lStoreItems',0x6C0},{'CScreenStoreItem.m_bSelected',0x10},
+        {'CScreenStoreItem.m_nSlot',0x18}},
     cursed={{'CRes.resref',0x8},{'CRes.type',0x10},{'CRes.pData',0x40},{'CRes.nSize',0x48},
         {'CRes.bLoaded',0x51},{'CResItem.pAbilities',0x58},{'CResItem.pEffects',0x60},
         {'CResItem.pHeader',0x68}},

@@ -106,7 +106,7 @@ function cases.bind_freezes_assignments_and_prices(Shop)
     local f=setup();local shop=Shop.install(f.api)
     local hooks=0
     for _ in pairs(f.hooks) do hooks=hooks+1 end
-    assert(hooks==6 and f.hooks[f.base+0x2E7E00])
+    assert(hooks==8 and f.hooks[f.base+0x2E7E00] and f.hooks[f.base+0x28C9C8] and f.hooks[f.base+0x28C9F0])
     local selection=table.concat(f.hooks[f.base+0x2E7E00])
     assert(selection:find('cmp eax,dword ptr ds:[rbx+0x18]',1,true))
     assert(selection:find('mov dword ptr ds:[r9+0x10],0',1,true))
@@ -231,10 +231,13 @@ function cases.failed_or_unproven_delivery_does_not_activate(Shop)
 end
 
 function cases.network_session_or_unknown_state_never_delivers(Shop)
-    for _,state in ipairs({1,true,'unbound'}) do
+    for _,state in ipairs({1,true,'unbound','client'}) do
         local f=setup()
         local shop=Shop.install(f.api);shop:bind(f.fixture,f.controller)
         if state=='unbound' then f.api.EngineGlobals.g_pBaldurChitin.cNetwork=nil
+        elseif state=='client' then
+            f.api.EngineGlobals.g_pBaldurChitin.cNetwork.m_bConnectionEstablished=1
+            f.api.EngineGlobals.g_pBaldurChitin.cNetwork.m_bIsHost=0
         else f.api.EngineGlobals.g_pBaldurChitin.cNetwork.m_bConnectionEstablished=state end
         local ok,reason=shop:deliver(f.fixture.targets[f.target_id],f.payload,7)
         assert(ok==nil and reason=='SHOP_MULTIPLAYER_UNSUPPORTED' and #f.calls==0)
@@ -243,6 +246,26 @@ function cases.network_session_or_unknown_state_never_delivers(Shop)
     local f=setup();f.api.EngineGlobals.g_pBaldurChitin.cNetwork.m_bConnectionEstablished=false
     local shop=Shop.install(f.api);shop:bind(f.fixture,f.controller)
     assert(shop:deliver(f.fixture.targets[f.target_id],f.payload,7) and #f.calls==1)
+end
+
+function cases.multiplayer_host_delivers_and_defers_open_or_pending_stores(Shop)
+    local f=setup()
+    local net=f.api.EngineGlobals.g_pBaldurChitin.cNetwork
+    net.m_bConnectionEstablished=1; net.m_bIsHost=1
+    local shop=Shop.install(f.api); shop:bind(f.fixture,f.controller)
+    -- Open UI store matching target defers cleanly.
+    f.api.EngineGlobals.g_pBaldurChitin.m_pEngineStore={m_pStore={resref='SHOP'}}
+    local ok,reason=shop:deliver(f.fixture.targets[f.target_id],f.payload,7)
+    assert(ok==nil and reason=='TARGET_QUEUE_BUSY' and #f.calls==0)
+    -- Different open store does not block unrelated target; active m_aServerStore slot for same store does.
+    f.api.EngineGlobals.g_pBaldurChitin.m_pEngineStore={m_pStore={resref='OTHER'}}
+    f.api.EngineGlobals.g_pBaldurChitin.m_pObjectGame={m_aServerStore={[0]={resref='SHOP'}}}
+    ok,reason=shop:deliver(f.fixture.targets[f.target_id],f.payload,7)
+    assert(ok==nil and reason=='TARGET_QUEUE_BUSY' and #f.calls==0)
+    -- Closing UI / server slot delivers cleanly as MP host.
+    f.api.EngineGlobals.g_pBaldurChitin.m_pObjectGame={m_aServerStore={[0]={resref='OTHER'}}}
+    assert(shop:deliver(f.fixture.targets[f.target_id],f.payload,7) and #f.calls==1)
+    assert(f.read(shop.by_unit[7].address+24,8)==1 and f.globals.FLPR_SH0007==5)
 end
 
 function cases.unmatched_location_stops_before_any_change(Shop)

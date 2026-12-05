@@ -1,7 +1,7 @@
--- Single-player shop transport. Uses AddStoreItem and the engine's normal
--- save/cache path. Only the newly appended stock row is corrected: it keeps
--- the selected source payload, identified like a shop's own stock. Hook
--- locations: FLPRSite.lua.
+-- Single-player and multiplayer-host shop transport. Uses AddStoreItem and
+-- the engine's normal save/cache path (or server-store marshal on a MP host).
+-- Only the newly appended stock row is corrected: it keeps the selected source
+-- payload, identified like a shop's own stock. Hook locations: FLPRSite.lua.
 local Site = ...
 assert(type(Site)=='table' and type(Site.locate)=='function', 'SHOP_SITES_MISSING')
 local Shop = {}
@@ -91,14 +91,72 @@ function Shop:delivered(unit)
     return entry~=nil and self.api.EEex_ReadU64(entry.address+24)~=0
 end
 
+local function store_resref(api, store)
+    if not store then return nil end
+    if type(store) == "table" then
+        local ref = store.resref or store.m_filename
+        return type(ref) == "string" and ref:upper() or nil
+    end
+    local ok_f, field = pcall(function() return store.m_filename end)
+    if ok_f and field and type(field.get) == "function" then
+        local val = field:get()
+        if type(val) == "string" and val ~= "" then return val:upper() end
+    end
+    if type(api.EEex_UDToPtr) == "function" and type(api.EEex_ReadLString) == "function" then
+        local ok_p, ptr = pcall(api.EEex_UDToPtr, store)
+        if ok_p and type(ptr) == "number" and ptr > 0 then
+            local ok_s, val = pcall(api.EEex_ReadLString, ptr, 8)
+            if ok_s and type(val) == "string" and val ~= "" then return val:upper() end
+        end
+    end
+    return nil
+end
+
 function Shop:inspect_target(endpoint)
     local api=self.api
-    -- SetItemToStore has a separate multiplayer/server route, taken while a
-    -- network session is established; only its local route is instrumented.
+    -- SetItemToStore takes a server-store route while a network session is
+    -- established: only the MP host executes AddStoreItem cleanly; clients have
+    -- no server store and remain quiescent.
     local chitin=api.EngineGlobals and api.EngineGlobals.g_pBaldurChitin
     local network=chitin and chitin.cNetwork
     local session=network and network.m_bConnectionEstablished
-    if session==nil or (session~=0 and session~=false) then return nil,'SHOP_MULTIPLAYER_UNSUPPORTED' end
+    if session==nil then return nil,'SHOP_MULTIPLAYER_UNSUPPORTED' end
+    local mp=session~=0 and session~=false
+    if mp then
+        local is_host=network.m_bIsHost
+        if is_host==nil or is_host==0 or is_host==false then return nil,'SHOP_MULTIPLAYER_UNSUPPORTED' end
+        local target_store=endpoint and endpoint.store and endpoint.store:upper()
+        local ok_ui,engine_store=pcall(function() return chitin.m_pEngineStore end)
+        if ok_ui and engine_store and target_store and store_resref(api,engine_store.m_pStore)==target_store then
+            return nil,'TARGET_QUEUE_BUSY'
+        end
+        local ok_srv,servers=pcall(function() return chitin.m_pObjectGame and chitin.m_pObjectGame.m_aServerStore end)
+        if ok_srv and servers then
+            local busy_slots=0
+            for index=0,11 do
+                local ok_e,srv=pcall(function()
+                    if type(servers.get)=='function' then return servers:get(index) end
+                    return servers[index]
+                end)
+                if ok_e and srv~=nil and srv~=false then
+                    busy_slots=busy_slots+1
+                    if target_store and store_resref(api,srv)==target_store then return nil,'TARGET_QUEUE_BUSY' end
+                end
+            end
+            if busy_slots>=12 then return nil,'TARGET_QUEUE_BUSY' end
+        end
+        local ok_h,handler=pcall(function() return chitin.m_cMessageHandler end)
+        if ok_h and handler and handler.m_messageList and type(api.EEex_Utility_IterateCPtrList)=='function' then
+            local pending_store_msg=false
+            pcall(api.EEex_Utility_IterateCPtrList,handler.m_messageList,function(msg)
+                if pending_store_msg or not msg then return end
+                local ok_t,mtype=pcall(function() return msg:GetMsgType() end)
+                local ok_s,stype=pcall(function() return msg:GetMsgSubType() end)
+                if ok_t and ok_s and mtype==67 and stype==78 then pending_store_msg=true end
+            end)
+            if pending_store_msg then return nil,'TARGET_QUEUE_BUSY' end
+        end
+    end
     if not api.EEex_Sprite_GetInPortrait(0) then return nil,'OWNER_MISSING' end
     if endpoint and endpoint.open_global and api.EEex_GameState_GetGlobalInt(endpoint.open_global)~=1 then
         return nil,'QUEST_NOT_CLAIMED'
@@ -146,6 +204,8 @@ function Shop.install(api)
         -- The MOV after this CMP/CMOVE pair is also a branch destination. Leave
         -- it intact; place the hook between CMP and CMOVE, before that boundary.
         {key='shop_select',between=true},
+        {key='shop_mp_add_item_call',call=true},
+        {key='shop_mp_after_call',size=12},
     }
     for _,site in ipairs(sites) do site.address=Site.locate(api,site.key,'SHOP') end
     -- Only this call's price is replaced: the store screen's row prices.
@@ -282,6 +342,21 @@ function Shop.install(api)
         shop_removed_found:
         inc r8
         xor edx,edx
+        mov rax,]]..string.format('%.0f',chitin)..[[
+
+        mov rax,qword ptr ds:[rax]
+        test rax,rax
+        je shop_removed_scan_start
+        cmp byte ptr ds:[rax+0x2C9],0
+        je shop_removed_scan_start
+        cmp byte ptr ds:[rax+0x2CA],0
+        je shop_removed_done
+        mov rcx,qword ptr ds:[rax+0x1118]
+        test rcx,rcx
+        je shop_removed_scan_start
+        cmp qword ptr ds:[rcx+0x7A0],rsi
+        je shop_removed_mp_ui
+        shop_removed_scan_start:
         mov r9,qword ptr ds:[r10+72]
         add r10,128
         shop_removed_scan:
@@ -316,6 +391,23 @@ function Shop.install(api)
         add r10,64
         dec r9
         jmp shop_removed_scan
+        shop_removed_mp_ui:
+        mov r9,qword ptr ds:[r10+72]
+        add r10,128
+        mov rax,qword ptr ds:[rsi]
+        shop_removed_mp_ui_scan:
+        test r9,r9
+        je shop_removed_done
+        cmp rax,qword ptr ds:[r10]
+        je shop_removed_mp_ui_match
+        add r10,64
+        dec r9
+        jmp shop_removed_mp_ui_scan
+        shop_removed_mp_ui_match:
+        mov rax,rcx
+        mov r11,qword ptr ds:[rax+0x6C8]
+        dec r8
+        jmp shop_removed_ui
         shop_removed_publish:
         test edx,2
         je shop_removed_done
@@ -460,7 +552,7 @@ function Shop.install(api)
         jmp shop_selection_scan
         shop_selection_done:
     ]])
-    local assemblies={before,after,price,consumed,separate,selection}
+    local assemblies={before,after,price,consumed,separate,selection,before,after}
     api.EEex_DisableCodeProtection()
     local ok,failure=pcall(function()
         for i,site in ipairs(sites) do

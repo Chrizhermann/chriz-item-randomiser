@@ -18,7 +18,7 @@ Host.DEFERRABLE = { AREA_UNAVAILABLE = true, OWNER_MISSING = true, OWNER_AMBIGUO
     TARGET_NOT_ALIVE = true, TARGET_FAMILIAR = true,
     TARGET_INVENTORY_FULL = true, TARGET_QUEUE_BUSY = true, TARGET_NOT_EMPTY = true,
     TARGET_STACK_COLLISION = true, QUEST_NOT_CLAIMED = true, CORPSE_ITEM_AMBIGUOUS = true,
-    TARGET_ALIVE = true, TARGET_PARKED = true }
+    TARGET_ALIVE = true, TARGET_PARKED = true, TARGET_REMOTE_CONTROL = true }
 -- Observation failures of a reward on its way that only say the world changed
 -- around it (FLPRNat): another item of its name, a lost or reused message, its
 -- pinned instance changed, its holder replaced. Since 1.0.5 such a delivery

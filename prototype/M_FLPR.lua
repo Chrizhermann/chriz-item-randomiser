@@ -50,13 +50,25 @@ local function failure_message(reason)
     return tostring(reason):find("CODE_MISMATCH", 1, true) and "unsupported" or "setup_failed"
 end
 
+-- True only on a joined multiplayer client (not single-player, not the MP
+-- host). A client does not run Host:poll(), warnings or reward scripts.
+local function is_multiplayer_client()
+    local ok, network = pcall(function() return EngineGlobals.g_pBaldurChitin.cNetwork end)
+    if not ok or network == nil then return false end
+    local established = network.m_bConnectionEstablished
+    if established == nil or established == 0 or established == false then return false end
+    local host = network.m_bIsHost
+    return host == 0 or host == false
+end
+root.IsMultiplayerClient = is_multiplayer_client
+
 -- Tells the player once per loaded game when its randomised items can no
 -- longer be handled: in the message log at once and, as a line there is easily
 -- missed, in the engine's info popup as soon as the world screen is up (not
 -- over the start screen, character creation or a loading screen). A game that
 -- was never randomised needs no message.
 local function warn_stopped()
-    if root.Warned == true or EEex_GameState_GetGlobalInt("flpr_state") == 0 then return end
+    if is_multiplayer_client() or root.Warned == true or EEex_GameState_GetGlobalInt("flpr_state") == 0 then return end
     if not root.Warned then
         root.Warned = "logged"
         Infinity_DisplayString(text("stopped"))
@@ -409,6 +421,7 @@ local ok, failure = pcall(function()
     -- NORMAL action, so the speaker would hold for good and the quest could not
     -- go on. The reward then stays with the speaker.
     function FLPR_Transfer(speaker, target_id, campaign, base)
+        if root.IsMultiplayerClient and root.IsMultiplayerClient() then return -1 end
         -- Dialogue parsing strips spaces and colons from Lua chunks. Authored
         -- Mode 2 inventory rewards pass their numeric row, a BG1 row its
         -- campaign too (1); a row of the base table passes its campaign (1
@@ -438,6 +451,7 @@ local ok, failure = pcall(function()
     -- A failure stops the campaign instead.
     function FLPR_Handover(speaker, target_id, campaign)
         local success,failure=pcall(function()
+            if root.IsMultiplayerClient and root.IsMultiplayerClient() then return end
             if type(target_id)=='number' then
                 target_id='original-target:'..(campaign==1 and 'bg1' or 'bg2')..':mode2:target:'..tostring(target_id)
             end
@@ -463,6 +477,7 @@ local ok, failure = pcall(function()
     -- eggs. A failure stops the campaign instead.
     function FLPR_Mark(speaker, mark)
         local success,failure=pcall(function()
+            if root.IsMultiplayerClient and root.IsMultiplayerClient() then return end
             if storage:get(Core.G.state)==0 then return end -- Existing non-randomized campaign.
             local host=root.Host
             if root.Disabled or not host or not host.native or host.status=='disabled' then return end
@@ -483,6 +498,7 @@ if not ok then
 end
 
 function root.Poll()
+    if is_multiplayer_client() then return "" end
     if root.Spell and root.Spell.last_error and root.Host and not root.Disabled then
         root.Disabled='CAMPAIGN_SPELL_CALLBACK_FAILED:'..root.Spell.last_error
         root.Host:_disable(root.Disabled)
@@ -552,10 +568,23 @@ local function chargen_mode()
     if ok then return mode end
 end
 
--- Every New Game and character import asks before it starts unrandomised: when
--- the runtime cannot run, or the applied configuration has nothing for the
--- campaign being started (for example Black Pits).
-local function begin_new_game(engine_call)
+local function multiplayer_mode()
+    local ok, mode = pcall(function() return multiplayerScreen:GetEngineState() end)
+    if ok then return mode end
+end
+
+local function is_fresh_template()
+    local ok, state, fresh = pcall(function()
+        return EEex_GameState_GetGlobalInt("flpr_state"), EEex_GameState_GetGlobalInt("FLPR_FRESH")
+    end)
+    return ok and state == 0 and fresh == 1
+end
+
+-- Every New Game, Create Party, character import and multiplayer New Game asks
+-- before it starts unrandomised: when the runtime cannot run, or the applied
+-- configuration has nothing for the campaign being started (for example Black
+-- Pits).
+local function begin_new_game(engine_call, kind)
     forget_new_game()
     local refusal, intent
     if root.Disabled then refusal = failure_message(root.Disabled)
@@ -569,7 +598,7 @@ local function begin_new_game(engine_call)
             record("new-game", result)
             refusal = "setup_failed"
         elseif not result then refusal = "other_campaign"
-        else intent = { campaign = campaign, revision = result, started = started } end
+        else intent = { campaign = campaign, revision = result, started = started, kind = kind } end
     end
     -- The started campaign's source checks exist before the engine reads its
     -- new-game template.
@@ -580,36 +609,84 @@ local function begin_new_game(engine_call)
             refusal, intent = failure_message(reason), nil
         end
     end
-    if refusal then return FLPRUI_Ask(refusal, engine_call) end
-    engine_call()
+    if refusal then return FLPRUI_Ask(refusal, function() forget_new_game(); return engine_call() end) end
+    -- For multiplayer, CScreenConnection:TimerAsynchronousUpdate later calls
+    -- CInfGame::NewGame -> DestroyGame -> FLPR.OnDestroyed asynchronously, so
+    -- awaiting_game keeps this intent alive across that single teardown before
+    -- MULTIPLAYER opens. Synchronous starts assign NewGameIntent after engine_call()
+    -- so any immediate DestroyGame inside NewGame completes first.
+    if kind == "mp" then
+        intent.awaiting_game = true
+        root.NewGameIntent = intent
+    end
+    local called = engine_call()
     intent.chargen = chargen_mode()
-    root.NewGameIntent = intent
+    if kind ~= "mp" then
+        root.NewGameIntent = intent
+    end
+    return called
 end
 
 -- Character creation that another start began: the engine reports another
 -- campaign or another creation mode. A cancelled start leaves its intent
--- behind; the tutorial, pre-generating a character and party creation reach
--- character acceptance without a hooked start and must not capture it.
+-- behind; the tutorial, pre-generating a character and an unhooked party
+-- flow must not capture it.
 local function begun_elsewhere(intent)
     local ok, started = pcall(starting_campaign)
+    if ok and started ~= intent.started then return true end
     local mode = chargen_mode()
-    return (ok and started ~= intent.started) or (mode ~= nil and intent.chargen ~= nil and mode ~= intent.chargen)
+    if intent.kind == "mp" then return true end
+    if intent.kind == "import" then return mode ~= nil and mode ~= 7 end
+    if intent.kind == "party" then
+        -- Before CreatePartyDone sets m_engineState = 1, only mode 5 (editing a
+        -- member) is valid; mode 4 (pregen) or 1 before party_done means abandoned.
+        if not intent.party_done then return mode == 3 or mode == 4 or mode == 1 end
+        return mode == 3 or mode == 4
+    end
+    -- kind == "sp": allows mode 1 (single char) and mode 5 (Create Party via OnAdvancedButtonClick).
+    return mode == 3 or mode == 4
 end
 
 function root.NewGame(...)
-    local arguments = { ... }
-    begin_new_game(function() startEngine:OnNewGameButtonClick((unpack or table.unpack)(arguments)) end)
+    local count, arguments = select("#", ...), { ... }
+    return begin_new_game(function()
+        return startEngine:OnNewGameButtonClick((unpack or table.unpack)(arguments, 1, count))
+    end, "sp")
+end
+
+function root.CreateParty(...)
+    local count, arguments = select("#", ...), { ... }
+    return begin_new_game(function()
+        return startEngine:OnCreatePartyButtonClick((unpack or table.unpack)(arguments, 1, count))
+    end, "party")
 end
 
 -- Importing a character (BG2:EE's SoA start, BG:EE's Siege of Dragonspear)
 -- starts a new game too and ends in character acceptance.
 function root.ImportCharacter(...)
-    local arguments = { ... }
-    begin_new_game(function() startEngine:OnImportCharacterButtonClick((unpack or table.unpack)(arguments)) end)
+    local count, arguments = select("#", ...), { ... }
+    return begin_new_game(function()
+        return startEngine:OnImportCharacterButtonClick((unpack or table.unpack)(arguments, 1, count))
+    end, "import")
+end
+
+function root.MultiplayerNewGame(...)
+    local count, arguments = select("#", ...), { ... }
+    return begin_new_game(function()
+        return connectionScreen:OnNewGameButtonClick((unpack or table.unpack)(arguments, 1, count))
+    end, "mp")
 end
 
 function root.AcceptCharacter(difficulty)
-    if root.NewGameIntent and begun_elsewhere(root.NewGameIntent) then forget_new_game() end
+    local mode = chargen_mode()
+    local intent = root.NewGameIntent
+    -- Mode 5 (SP party creation slot) and mode 3 (MP lobby slot, when in an MP flow)
+    -- only return to PARTY_CREATION / MULTIPLAYER without entering the world; keep NewGameIntent.
+    if (mode == 5 and (intent == nil or intent.kind == "sp" or intent.kind == "party")) or
+        (mode == 3 and intent ~= nil and intent.kind == "mp") then
+        return createCharScreen:AcceptCharacter(difficulty)
+    end
+    if intent and begun_elsewhere(intent) then forget_new_game() end
     if not root.NewGameIntent then return createCharScreen:AcceptCharacter(difficulty) end
     local captured, reason
     if root.Disabled or not root.Host then
@@ -626,7 +703,76 @@ function root.AcceptCharacter(difficulty)
     if root.SourceGate then root.SourceGate:reset() end
     return FLPRUI_Ask(failure_message(reason), function()
         forget_new_game()
-        createCharScreen:AcceptCharacter(difficulty)
+        return createCharScreen:AcceptCharacter(difficulty)
+    end)
+end
+
+function root.CreatePartyDone(...)
+    local count, arguments = select("#", ...), { ... }
+    local function finish()
+        return createPartyScreen:OnDoneButtonClick((unpack or table.unpack)(arguments, 1, count))
+    end
+    local intent = root.NewGameIntent
+    if intent then
+        local ok, started = pcall(starting_campaign)
+        local mode = chargen_mode()
+        if (ok and started ~= intent.started) or intent.kind == "mp" or intent.kind == "import" or
+            (intent.kind == "sp" and (mode == 3 or mode == 4)) then
+            forget_new_game()
+        end
+    end
+    intent = root.NewGameIntent
+    if not intent then return finish() end
+    local captured, reason
+    if root.Disabled or not root.Host then
+        reason = root.Disabled or "HOST_MISSING"
+    else
+        captured, reason = root.Host:capture_new("confirmed-character-accept")
+    end
+    if captured then
+        intent.party_done = true
+        root.Announce = root.Storage:get(root.Core.G.seed)
+        return finish()
+    end
+    if root.SourceGate then root.SourceGate:reset() end
+    return FLPRUI_Ask(failure_message(reason), function()
+        forget_new_game()
+        return finish()
+    end)
+end
+
+function root.MultiplayerDone(...)
+    local count, arguments = select("#", ...), { ... }
+    local function finish()
+        return multiplayerScreen:OnMainDoneButtonClick((unpack or table.unpack)(arguments, 1, count))
+    end
+    if is_multiplayer_client() or multiplayer_mode() == 2 then return finish() end
+    if not is_fresh_template() then
+        -- Host loaded an existing save in multiplayer (randomised or plain): keep SourceGate as armed by LoadGame.
+        root.NewGameIntent = nil
+        return finish()
+    end
+    local intent = root.NewGameIntent
+    if intent then
+        local ok, started = pcall(starting_campaign)
+        if intent.kind ~= "mp" or (ok and started ~= intent.started) then forget_new_game() end
+    end
+    if not root.NewGameIntent then return finish() end
+    local captured, reason
+    if root.Disabled or not root.Host then
+        reason = root.Disabled or "HOST_MISSING"
+    else
+        captured, reason = root.Host:capture_new("confirmed-character-accept")
+    end
+    if captured then
+        root.Announce = root.Storage:get(root.Core.G.seed)
+        root.NewGameIntent = nil
+        return finish()
+    end
+    if root.SourceGate then root.SourceGate:reset() end
+    return FLPRUI_Ask(failure_message(reason), function()
+        forget_new_game()
+        return finish()
     end)
 end
 
@@ -640,7 +786,12 @@ function root.Inspect()
 end
 
 root.OnDestroyed = function()
-    root.NewGameIntent, root.Warned = nil, nil
+    if root.NewGameIntent and root.NewGameIntent.awaiting_game and not Infinity_IsMenuOnStack("MULTIPLAYER") then
+        root.NewGameIntent.awaiting_game = false
+    else
+        root.NewGameIntent = nil
+    end
+    root.Warned = nil
     if root.Held then root.Held:destroy(); root.Held = nil end
     if root.Host then root.Host:destroy() end
 end

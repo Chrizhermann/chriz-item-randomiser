@@ -1,9 +1,9 @@
 // Chriz Item Randomiser (cir.tp2): the post-install campaign runtime.
 //
 // Installs the runtime modules (prototype/, three tools/probes modules), hooks
-// the user interface's single-player New Game, character import and character
-// acceptance calls through M_FLPRUI.lua, wherever they are (UI.MENU, other
-// menu and Lua files), and marks the BALDUR.GAM new-game template with
+// the user interface's single-player New Game, Create Party, character import,
+// character acceptance and multiplayer New Game / Start calls through
+// M_FLPRUI.lua, wherever they are (UI.MENU, other menu and Lua files), and marks the BALDUR.GAM new-game template with
 // GLOBAL FLPR_FRESH = 1. Every campaign of BG:EE (with Siege of Dragonspear),
 // BG2:EE and EET starts from that template. Every input is checked before the first write, so a refused
 // install leaves the game unchanged; uninstall restores every file it changed
@@ -67,7 +67,9 @@ DEFINE_ACTION_MACRO flir_campaign_runtime_check_dlc BEGIN
 END
 
 // The hooked engine methods are startEngine:OnNewGameButtonClick,
-// startEngine:OnImportCharacterButtonClick and createCharScreen:AcceptCharacter.
+// startEngine:OnCreatePartyButtonClick, startEngine:OnImportCharacterButtonClick,
+// createCharScreen:AcceptCharacter, createPartyScreen:OnDoneButtonClick,
+// connectionScreen:OnNewGameButtonClick and multiplayerScreen:OnMainDoneButtonClick.
 // Each call of one, such as startEngine:OnNewGameButtonClick(), is pointed at
 // its adapter function in M_FLPRUI.lua (FLPRUI_NewGame()), in every menu and
 // Lua file of the user interface but the runtime's own (FLPR*): UI.MENU, a UI
@@ -83,12 +85,12 @@ END
 //   - a string naming exactly the method, a dispatcher's key such as SFO's
 //     dwSystemCall('createCharScreen:AcceptCharacter', ...), whose default
 //     function makes a hooked call;
-//   - multiplayer's connectionScreen:OnNewGameButtonClick and character
-//     creation's own import (createCharScreen:OnImportCharacterButtonClick, a
-//     character for a game already begun), which stay as they are.
-// A UI without a character import button needs no import hook. Existing
-// FLPRUI_ calls were written outside this installer; uninstalling it would
-// leave them calling missing functions, so they refuse the install too.
+//   - character creation's own import (createCharScreen:OnImportCharacterButtonClick,
+//     a character for a game already begun), which stays as it is.
+// A UI without Create Party, character import or multiplayer screens still
+// installs when single-player New Game and character acceptance are hooked.
+// Existing FLPRUI_ calls were written outside this installer; uninstalling it
+// would leave them calling missing functions, so they refuse the install too.
 
 // Replaces every character of MATCH0 but line breaks with #: a form already
 // classified is not found again, and offsets and line numbers stay.
@@ -186,15 +188,23 @@ END
 DEFINE_PATCH_FUNCTION flir_campaign_runtime_scan_ui
   RET
     flir_rt_new_games
+    flir_rt_create_parties
     flir_rt_imports
     flir_rt_accepts
+    flir_rt_party_dones
+    flir_rt_mp_new_games
+    flir_rt_mp_dones
     flir_rt_problem
     flir_rt_line
     flir_rt_form
 BEGIN
   SET flir_rt_new_games = 0
+  SET flir_rt_create_parties = 0
   SET flir_rt_imports = 0
   SET flir_rt_accepts = 0
+  SET flir_rt_party_dones = 0
+  SET flir_rt_mp_new_games = 0
+  SET flir_rt_mp_dones = 0
   SET flir_rt_problem = 0
   SET flir_rt_line = 0
   SPRINT flir_rt_form ~FLPRUI_~
@@ -205,17 +215,25 @@ BEGIN
   END ELSE BEGIN
     LPF flir_campaign_runtime_mask_method STR_VAR object = ~startEngine~ name = ~OnNewGameButtonClick~
       RET flir_rt_new_games = flir_rt_calls END
+    LPF flir_campaign_runtime_mask_method STR_VAR object = ~startEngine~ name = ~OnCreatePartyButtonClick~
+      RET flir_rt_create_parties = flir_rt_calls END
     LPF flir_campaign_runtime_mask_method STR_VAR object = ~startEngine~ name = ~OnImportCharacterButtonClick~
       RET flir_rt_imports = flir_rt_calls END
     LPF flir_campaign_runtime_mask_method STR_VAR object = ~createCharScreen~ name = ~AcceptCharacter~
       RET flir_rt_accepts = flir_rt_calls END
+    LPF flir_campaign_runtime_mask_method STR_VAR object = ~createPartyScreen~ name = ~OnDoneButtonClick~
+      RET flir_rt_party_dones = flir_rt_calls END
+    LPF flir_campaign_runtime_mask_method STR_VAR object = ~connectionScreen~ name = ~OnNewGameButtonClick~
+      RET flir_rt_mp_new_games = flir_rt_calls END
+    LPF flir_campaign_runtime_mask_method STR_VAR object = ~multiplayerScreen~ name = ~OnMainDoneButtonClick~
+      RET flir_rt_mp_dones = flir_rt_calls END
     REPLACE_EVALUATE CASE_SENSITIVE
-      ~\bconnectionScreen[ %TAB%]*[:.][ %TAB%]*OnNewGameButtonClick\b\|\bcreateCharScreen[ %TAB%]*[:.][ %TAB%]*OnImportCharacterButtonClick\b~
+      ~\bcreateCharScreen[ %TAB%]*[:.][ %TAB%]*OnImportCharacterButtonClick\b~
     BEGIN
       LPM flir_campaign_runtime_mask
     END ~%flir_rt_mask%~
     SPRINT flir_rt_reference
-      ~[A-Za-z0-9_]*[ %TAB%]*[:.][ %TAB%]*\(OnNewGameButtonClick\|OnImportCharacterButtonClick\|AcceptCharacter\)\b~
+      ~[A-Za-z0-9_]*[ %TAB%]*[:.][ %TAB%]*\(OnNewGameButtonClick\|OnCreatePartyButtonClick\|OnImportCharacterButtonClick\|AcceptCharacter\)\b\|\bcreatePartyScreen[ %TAB%]*[:.][ %TAB%]*OnDoneButtonClick\b\|\bmultiplayerScreen[ %TAB%]*[:.][ %TAB%]*OnMainDoneButtonClick\b~
     SET flir_rt_at = INDEX_BUFFER (CASE_SENSITIVE ~%flir_rt_reference%~)
     PATCH_IF flir_rt_at >= 0 BEGIN
       SET flir_rt_problem = 2
@@ -251,7 +269,8 @@ DEFINE_ACTION_MACRO flir_campaign_runtime_check_menu BEGIN
   ACTION_CLEAR_ARRAY flir_rt_hook
   COPY_EXISTING_REGEXP - GLOB ~^.+\.\(lua\|menu\)$~ ~override~
     PATCH_IF flir_rt_failure = 0 AND (~%SOURCE_RES%~ STRING_MATCHES_REGEXP ~\([mM]_\)?[fF][lL][pP][rR].*~) BEGIN
-      LPF flir_campaign_runtime_scan_ui RET flir_rt_new_games flir_rt_imports flir_rt_accepts flir_rt_problem
+      LPF flir_campaign_runtime_scan_ui RET flir_rt_new_games flir_rt_create_parties flir_rt_imports
+        flir_rt_accepts flir_rt_party_dones flir_rt_mp_new_games flir_rt_mp_dones flir_rt_problem
         flir_rt_line flir_rt_form END
       PATCH_IF flir_rt_problem BEGIN
         SET flir_rt_failure = flir_rt_problem
@@ -259,7 +278,8 @@ DEFINE_ACTION_MACRO flir_campaign_runtime_check_menu BEGIN
       END
       SET flir_rt_new_game += flir_rt_new_games
       SET flir_rt_accept += flir_rt_accepts
-      PATCH_IF flir_rt_new_games + flir_rt_imports + flir_rt_accepts > 0 BEGIN
+      PATCH_IF flir_rt_new_games + flir_rt_create_parties + flir_rt_imports + flir_rt_accepts
+             + flir_rt_party_dones + flir_rt_mp_new_games + flir_rt_mp_dones > 0 BEGIN
         SET $flir_rt_hook(~%SOURCE_FILE%~) = 1
       END
     END
@@ -380,9 +400,17 @@ DEFINE_ACTION_MACRO flir_campaign_runtime_install BEGIN
       LPF flir_campaign_runtime_calls INT_VAR hook = 1
         STR_VAR receiver = ~startEngine~ method = ~OnNewGameButtonClick~ adapter = ~FLPRUI_NewGame~ END
       LPF flir_campaign_runtime_calls INT_VAR hook = 1
+        STR_VAR receiver = ~startEngine~ method = ~OnCreatePartyButtonClick~ adapter = ~FLPRUI_CreateParty~ END
+      LPF flir_campaign_runtime_calls INT_VAR hook = 1
         STR_VAR receiver = ~startEngine~ method = ~OnImportCharacterButtonClick~ adapter = ~FLPRUI_ImportCharacter~ END
       LPF flir_campaign_runtime_calls INT_VAR hook = 1
         STR_VAR receiver = ~createCharScreen~ method = ~AcceptCharacter~ adapter = ~FLPRUI_AcceptCharacter~ END
+      LPF flir_campaign_runtime_calls INT_VAR hook = 1
+        STR_VAR receiver = ~createPartyScreen~ method = ~OnDoneButtonClick~ adapter = ~FLPRUI_CreatePartyDone~ END
+      LPF flir_campaign_runtime_calls INT_VAR hook = 1
+        STR_VAR receiver = ~connectionScreen~ method = ~OnNewGameButtonClick~ adapter = ~FLPRUI_MultiplayerNewGame~ END
+      LPF flir_campaign_runtime_calls INT_VAR hook = 1
+        STR_VAR receiver = ~multiplayerScreen~ method = ~OnMainDoneButtonClick~ adapter = ~FLPRUI_MultiplayerDone~ END
     BUT_ONLY
   END
 

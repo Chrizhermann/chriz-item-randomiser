@@ -463,6 +463,20 @@ function Adapter:_living(object)
     return integer(state, 0, 4294967295) and math.floor(state / 0x40) % 64 == 2 or false
 end
 
+local function locally_controlled(api, object)
+    if not object then return false end
+    local globals = api.EngineGlobals
+    local chitin = globals and globals.g_pBaldurChitin
+    local network = chitin and chitin.cNetwork
+    if not network then return true end
+    local established = network.m_bConnectionEstablished
+    if established == nil or established == 0 or established == false then return true end
+    local remote = object.m_remotePlayerID
+    if remote == nil or remote == 0 then return true end
+    local local_id = network.m_idLocalPlayer
+    return local_id == nil or remote == local_id
+end
+
 -- Returns nil for a usable creature target, otherwise the reason it cannot
 -- receive a reward now. None of these states permits a substitute recipient.
 -- A party member is one: a quest's recipient, or a creature target that
@@ -478,6 +492,7 @@ function Adapter:_creature_state(object)
     local typeAI = object.m_typeAI
     assert(typeAI and integer(typeAI.m_EnemyAlly, 0, 255), "NATIVE_ALLEGIANCE_INVALID")
     if typeAI.m_EnemyAlly == FAMILIAR_ALLEGIANCE then return "TARGET_FAMILIAR" end
+    if portrait >= 0 and not locally_controlled(api, object) then return "TARGET_REMOTE_CONTROL" end
     return nil
 end
 
@@ -532,7 +547,7 @@ function Adapter:_recipient(area, name, peek)
     local api=self.api
     for index=0,5 do
         local member=api.EEex_Sprite_GetInPortrait(index)
-        if member and api.EEex_Sprite_GetLocalInt(member,name)==1 then
+        if member and api.EEex_Sprite_GetLocalInt(member,name)==1 and locally_controlled(api,member) then
             if not peek then self.unmarked[name]=nil end
             return member
         end
@@ -544,6 +559,12 @@ function Adapter:_recipient(area, name, peek)
     elseif not peek then self.unmarked[name]=nil end
     local protagonist=api.EEex_Sprite_GetInPortrait(0)
     if not protagonist then return nil,'OWNER_MISSING' end
+    if not locally_controlled(api,protagonist) then
+        for index=1,5 do
+            local member=api.EEex_Sprite_GetInPortrait(index)
+            if member and locally_controlled(api,member) then return member end
+        end
+    end
     return protagonist
 end
 
@@ -593,7 +614,15 @@ function Adapter:_resolve(endpoint, kind, visible_area, observing, peek)
             local reason
             object,reason=self:_recipient(area,endpoint.recipient_local,peek)
             if not object then return nil,reason end
-        else object=api.EEex_Sprite_GetInPortrait(0) end
+        else
+            object=api.EEex_Sprite_GetInPortrait(0)
+            if object and not locally_controlled(api,object) then
+                for index=1,5 do
+                    local member=api.EEex_Sprite_GetInPortrait(index)
+                    if member and locally_controlled(api,member) then object=member; break end
+                end
+            end
+        end
         if not object then return nil,'OWNER_MISSING' end
         local found={object=object,id=object.m_id,pointer=pointer(api,object)}
         local reason=self:_creature_state(object)

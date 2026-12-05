@@ -1,11 +1,10 @@
--- Installed by cir.tp2, which points the user interface's
--- startEngine:OnNewGameButtonClick(), startEngine:OnImportCharacterButtonClick()
--- and createCharScreen:AcceptCharacter() calls here, in UI.MENU and in other
--- menu and Lua files. Loaded by the engine itself, also without EEex.
--- Without an applied configuration (randomiser-campaigns/next.lua) the calls
--- go straight to the engine. With one, New Game and character import run
--- through the campaign runtime (M_FLPR.lua, which EEex loads). Whenever a new
--- adventure cannot be randomised, the player is told why and chooses between
+-- Installed by cir.tp2, which points the user interface's New Game, Create Party,
+-- character import, character acceptance and multiplayer New Game / Start calls
+-- here, in UI.MENU and in other menu and Lua files. Loaded by the engine
+-- itself, also without EEex. Without an applied configuration
+-- (randomiser-campaigns/next.lua) the calls go straight to the engine. With one,
+-- they run through the campaign runtime (M_FLPR.lua, which EEex loads). Whenever a
+-- new adventure cannot be randomised, the player is told why and chooses between
 -- starting it without randomised items and cancelling; it never starts
 -- unrandomised silently.
 local NEXT = "randomiser-campaigns/next.lua"
@@ -43,7 +42,7 @@ end
 -- returns: START, whose onOpen opens START_SP, START_MP or START_MAIN for the
 -- engine state (BG:EE and EET pop START there, BG2:EE keeps it below).
 local START_MENUS = { "START_SP", "START_MP", "START_MAIN" }
-local asking_from_start = false
+local cancel_context = nil
 
 local function reopen_start()
     for _, name in ipairs(START_MENUS) do
@@ -53,10 +52,22 @@ local function reopen_start()
     Infinity_PushMenu("START")
 end
 
+-- CHARGEN_DIFFICULTY pops CHARGEN_DIFFICULTY, CONNECTION_NEWORSAVED,
+-- CONNECTION_CREATE and CONNECTION before calling connectionScreen:OnNewGameButtonClick(),
+-- so Cancel from that popup must open CONNECTION again.
+local function reopen_connection()
+    if not Infinity_IsMenuOnStack("CONNECTION") then Infinity_PushMenu("CONNECTION") end
+end
+
 local function start_cancel()
-    if asking_from_start and type(Infinity_IsMenuOnStack) == "function" and
-        type(Infinity_PushMenu) == "function" and type(Infinity_PopMenu) == "function" then
+    if type(Infinity_IsMenuOnStack) ~= "function" or type(Infinity_PushMenu) ~= "function" then
+        return nil
+    end
+    if cancel_context == "start" and type(Infinity_PopMenu) == "function" then
         return reopen_start
+    end
+    if cancel_context == "connection" then
+        return reopen_connection
     end
 end
 
@@ -87,12 +98,13 @@ function FLPRUI_Tell(key)
     return FLPRUI_TellText(FLPRUI_Text(key))
 end
 
--- Runs a start button's call; popups it shows (also the runtime's) get the
--- start screen's Cancel.
-local function from_start(call, ...)
-    asking_from_start = true
+-- Runs a call under a popup cancel context ("start" or "connection"); popups it
+-- shows (also the runtime's) get the matching Cancel callback.
+local function with_cancel_context(context, call, ...)
+    local previous = cancel_context
+    cancel_context = context
     local ok, result = pcall(call, ...)
-    asking_from_start = false
+    cancel_context = previous
     if not ok then error(result, 0) end
     return result
 end
@@ -116,51 +128,85 @@ local function runtime(name)
 end
 
 -- Mods built on DavidW's SFO library (SCS, IWDification) can send character
--- acceptance through their dispatcher, dwSystemCall, whose default function
--- (m_dw_osd.lua) calls the engine with one argument. The installer points
--- that call here; such a mod installed later writes the file anew, so a new
--- adventure points the default here again.
-local SFO_ACCEPT = "createCharScreen:AcceptCharacter"
+-- acceptance (and related UI calls) through their dispatcher, dwSystemCall,
+-- whose default function (m_dw_osd.lua) calls the engine. The installer points
+-- direct calls here; such a mod installed later writes the file anew, so a new
+-- adventure points any matching default here again.
+local hook_sfo_dispatcher
+
+local function unpack_call(fn, arguments, count)
+    return fn((unpack or table.unpack)(arguments, 1, count))
+end
+
+local function call_start(runtime_name, context, engine_call, ...)
+    if not configured() then return engine_call(...) end
+    hook_sfo_dispatcher()
+    local handler = runtime(runtime_name)
+    if not handler then
+        local count, arguments = select("#", ...), { ... }
+        return with_cancel_context(context, FLPRUI_Ask, "not_running", function()
+            return unpack_call(engine_call, arguments, count)
+        end)
+    end
+    return with_cancel_context(context, handler, ...)
+end
+
+local function call_confirm(runtime_name, engine_call, ...)
+    if configured() then
+        hook_sfo_dispatcher()
+        local handler = runtime(runtime_name)
+        if handler then return handler(...) end
+    end
+    return engine_call(...)
+end
+
+function FLPRUI_NewGame(...)
+    return call_start("NewGame", "start", function(...) return startEngine:OnNewGameButtonClick(...) end, ...)
+end
+
+function FLPRUI_CreateParty(...)
+    return call_start("CreateParty", "start", function(...) return startEngine:OnCreatePartyButtonClick(...) end, ...)
+end
+
+function FLPRUI_ImportCharacter(...)
+    return call_start("ImportCharacter", "start", function(...) return startEngine:OnImportCharacterButtonClick(...) end, ...)
+end
+
+function FLPRUI_AcceptCharacter(...)
+    return call_confirm("AcceptCharacter", function(...) return createCharScreen:AcceptCharacter(...) end, ...)
+end
+
+function FLPRUI_CreatePartyDone(...)
+    return call_confirm("CreatePartyDone", function(...) return createPartyScreen:OnDoneButtonClick(...) end, ...)
+end
+
+function FLPRUI_MultiplayerNewGame(...)
+    return call_start("MultiplayerNewGame", "connection",
+        function(...) return connectionScreen:OnNewGameButtonClick(...) end, ...)
+end
+
+function FLPRUI_MultiplayerDone(...)
+    return call_confirm("MultiplayerDone", function(...) return multiplayerScreen:OnMainDoneButtonClick(...) end, ...)
+end
 
 local function sfo_accept(difficulty)
     return FLPRUI_AcceptCharacter(difficulty)
 end
 
-local function hook_sfo_dispatcher()
+local SFO_ADAPTERS = {
+    ["createCharScreen:AcceptCharacter"] = sfo_accept,
+    ["startEngine:OnNewGameButtonClick"] = FLPRUI_NewGame,
+    ["startEngine:OnCreatePartyButtonClick"] = FLPRUI_CreateParty,
+    ["startEngine:OnImportCharacterButtonClick"] = FLPRUI_ImportCharacter,
+    ["createPartyScreen:OnDoneButtonClick"] = FLPRUI_CreatePartyDone,
+    ["connectionScreen:OnNewGameButtonClick"] = FLPRUI_MultiplayerNewGame,
+    ["multiplayerScreen:OnMainDoneButtonClick"] = FLPRUI_MultiplayerDone,
+}
+
+hook_sfo_dispatcher = function()
     local defaults = rawget(_G, "dwSystemCallDefault")
-    if type(defaults) == "table" and type(defaults[SFO_ACCEPT]) == "function" then
-        defaults[SFO_ACCEPT] = sfo_accept
+    if type(defaults) ~= "table" then return end
+    for key, adapter in pairs(SFO_ADAPTERS) do
+        if type(defaults[key]) == "function" then defaults[key] = adapter end
     end
-end
-
-function FLPRUI_NewGame(...)
-    if not configured() then return startEngine:OnNewGameButtonClick(...) end
-    hook_sfo_dispatcher()
-    local new_game = runtime("NewGame")
-    if not new_game then
-        local arguments = { ... }
-        return from_start(FLPRUI_Ask, "not_running", function()
-            startEngine:OnNewGameButtonClick((unpack or table.unpack)(arguments))
-        end)
-    end
-    return from_start(new_game, ...)
-end
-
-function FLPRUI_ImportCharacter(...)
-    if not configured() then return startEngine:OnImportCharacterButtonClick(...) end
-    hook_sfo_dispatcher()
-    local import = runtime("ImportCharacter")
-    if not import then
-        local arguments = { ... }
-        return from_start(FLPRUI_Ask, "not_running", function()
-            startEngine:OnImportCharacterButtonClick((unpack or table.unpack)(arguments))
-        end)
-    end
-    return from_start(import, ...)
-end
-
-function FLPRUI_AcceptCharacter(...)
-    local accept = configured() and runtime("AcceptCharacter")
-    if accept then return accept(...) end
-    return createCharScreen:AcceptCharacter(...)
 end
