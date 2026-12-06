@@ -2428,6 +2428,28 @@ function cases.party_recipient_carrying_bang_bags_and_signed_flags_receives_varc
     end
     assert(bag04 and bag04.payload.flags == 2147483649)
 end
+-- Foreign items (non-ASCII resrefs, negative charges/wear, nil fields) and
+-- unrelated malformed queue messages must never trigger inspection errors.
+function cases.foreign_items_and_malformed_queue_messages_never_error(N)
+    local f = setup(N)
+    local wierd_item = f.item("BAD?\x80ID", 850, -1)
+    wierd_item.m_useCount1 = -5
+    wierd_item.m_useCount2 = 999999
+    wierd_item.m_wear = -1
+    f.creature.slots[0] = wierd_item
+    f.creature.slots[22] = f.item("", 851, -2147483648)
+    -- Foreign malformed queue entries (wrong commType, nil item, duplicate pointer).
+    f.queue[#f.queue + 1] = {address=9901, m_targetId=99, m_sourceId=99, m_item=nil, m_slotNum=32767,
+        m_bCompressContainer=1, virtual_GetMsgType=function() return 67 end,
+        virtual_GetMsgSubType=function() return 2 end, virtual_GetCommType=function() return 0 end}
+    f.queue[#f.queue + 1] = {address=9901, m_targetId=99, m_sourceId=99, m_item=wierd_item,
+        virtual_GetMsgType=function() return 67 end, virtual_GetMsgSubType=function() return 2 end,
+        virtual_GetCommType=function() return 1 end}
+    f.adapter = N.new(f.api, f.fixture)
+    assert(complete_held(f, 1))
+    assert(f.creature.slots[18].cResRef:get() == "FLPRI1")
+    assert(f.creature.slots[0].address == 850 and f.creature.slots[22].address == 851)
+end
 return cases
 '''
 

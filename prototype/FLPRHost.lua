@@ -33,7 +33,8 @@ Host.UNSETTLED = { DELIVERY_QUEUE_CONFLICT = true, DELIVERY_EARLY_ITEM = true, D
 
 function Host.new(deps)
     assert(type(deps) == "table" and deps.core and deps.storage)
-    return setmetatable({ deps = deps, status = "waiting", last_tick = nil, deferred = {}, faulted = {} }, Host)
+    return setmetatable({ deps = deps, status = "waiting", last_tick = nil, deferred = {}, deferred_sources = {},
+        faulted = {}, faulted_sources = {}, faulted_checks = {} }, Host)
 end
 
 function Host:destroy()
@@ -45,8 +46,8 @@ function Host:destroy()
     self.view, self.view_phases, self.view_controller, self.view_version = nil, nil, nil, nil
     self.guard_monitor, self.container_latch_monitor = nil, nil
     self.last_tick, self.bundle, self.error = nil, nil, nil
-    self.deferred = {}
-    self.faulted = {}
+    self.deferred, self.deferred_sources = {}, {}
+    self.faulted, self.faulted_sources, self.faulted_checks = {}, {}, {}
     self.status = "waiting"
 end
 
@@ -57,6 +58,22 @@ function Host:_fault_unit(unit, reason)
         self.deferred[unit] = nil
     end
     if self.deps.report then self.deps.report("fault", text, unit) end
+end
+
+function Host:_fault_source(index, reason)
+    local text = tostring(reason or "HOST_OPERATION_FAILED")
+    if index ~= nil then
+        self.faulted_sources[index] = text
+        self.deferred_sources[index] = nil
+    end
+    if self.deps.report then self.deps.report("fault", text, "source:" .. tostring(index)) end
+end
+
+function Host:_fault_check(key, reason)
+    local text = tostring(reason or "HOST_OPERATION_FAILED")
+    if self.faulted_checks[key] == text then return end
+    self.faulted_checks[key] = text
+    if self.deps.report then self.deps.report("fault", text, key) end
 end
 
 function Host:_disable(reason)
@@ -154,8 +171,16 @@ function Host:_initialize()
         -- No item-pointer provenance survives loading, and no queued message.
         -- Nothing is replayed or inferred from a matching item already present:
         -- a reward on its way parks with its counts before it, and the next
-        -- visit of its place settles it (Host:_settle_parked).
-        require_result(self.controller:park_unproven())
+        -- visit of its place settles it (Host:_settle_parked). An unparkable
+        -- in-flight operation is quarantined to its own unit/source instead of
+        -- stopping the adventure.
+        local parked, park_reason = self.controller:park_unproven()
+        if not parked then
+            local kind, idx = self.controller:quarantine_unproven()
+            if kind == "deliver" then self:_fault_unit(idx, park_reason or "PENDING_RELOAD_UNPROVEN")
+            elseif kind == "suppress" then self:_fault_source(idx, park_reason or "PENDING_RELOAD_UNPROVEN")
+            else self:_fault_check("reload_journal", park_reason or "PENDING_RELOAD_UNPROVEN") end
+        end
     end
 end
 
@@ -208,14 +233,20 @@ function Host:_settle_parked(assignments, tick, area)
             local request = require_result(self.controller:parked_request(unit))
             local ok, receipt, reason = pcall(self.native.settle_parked, self.native, request)
             if not ok then
+                pcall(self.controller.quarantine_parked, self.controller, unit)
                 self:_fault_unit(unit, receipt)
+                pcall(self._refresh_parked, self)
+                return true
             elseif receipt then
                 self.deferred[unit] = nil
                 require_result(self.controller:confirm_parked(receipt))
                 self:_refresh_parked()
                 return true
             elseif not Host.DEFERRABLE[reason] then
+                pcall(self.controller.quarantine_parked, self.controller, unit)
                 self:_fault_unit(unit, reason)
+                pcall(self._refresh_parked, self)
+                return true
             else
                 self.deferred[unit] = make_deferral(reason, tick, area, true)
             end
@@ -264,7 +295,12 @@ end
 function Host:_step(tick)
     if self.status == "waiting" then self:_initialize() end
     if self.status ~= "running" and self.status ~= "complete" then return end
-    if self.guard and self.guard.check then require_result(self.guard:check()) end
+    if self.guard and self.guard.check then
+        local g_ok, g_res, g_err = pcall(self.guard.check, self.guard)
+        if not g_ok or not g_res then
+            self:_fault_check("guard_check", (not g_ok and g_res) or g_err or "HOST_OPERATION_FAILED")
+        end
+    end
     self.controller:on_observation_boundary()
     require_result(self.native:on_observation_boundary(tick))
     local area = type(self.deps.area) == "function" and self.deps.area() or nil
@@ -287,8 +323,13 @@ function Host:_step(tick)
     for _ = 1, math.min(Host.LEASE_CHECKS, #order) do
         self.lease_cursor = self.lease_cursor % #order + 1
         local index = order[self.lease_cursor]
-        if self.guarded[index].bound and source_phases[index] == self.deps.core.PHASE.protected then
-            assert(self.controller:source_guard_active(index), "SOURCE_GUARD_INACTIVE")
+        if self.guarded[index].bound and source_phases[index] == self.deps.core.PHASE.protected and
+            not self.faulted_sources[index] then
+            if not self.controller:source_guard_active(index) then
+                pcall(self.controller.quarantine_source, self.controller, index)
+                self.guarded[index].bound, self.guarded[index].removal_pending = nil, nil
+                self:_fault_source(index, "SOURCE_GUARD_INACTIVE")
+            end
         end
     end
     if self.pending then
@@ -304,61 +345,106 @@ function Host:_step(tick)
             end
             if not ok or not receipt then
                 local err = (not ok and receipt) or reason or "HOST_OPERATION_FAILED"
-                if ok and Host.UNSETTLED[reason] and not self.controller:parkable() then
-                    error(err, 0)
-                end
                 self.native.pending = nil
                 self.pending = nil
                 if self.deps.storage:get(self.deps.core.G.journal) == 2 then
-                    require_result(self.controller:quarantine_delivery())
+                    pcall(self.controller.quarantine_delivery, self.controller)
                 end
                 self:_fault_unit(unit, err)
                 return
             end
             if receipt.parked then
-                require_result(self.controller:park(receipt))
+                local p_ok, p_err = self.controller:park(receipt)
+                if not p_ok then
+                    self.native.pending = nil
+                    self.pending = nil
+                    if self.deps.storage:get(self.deps.core.G.journal) == 2 then
+                        pcall(self.controller.quarantine_delivery, self.controller)
+                    end
+                    self:_fault_unit(unit, p_err or "HOST_OPERATION_FAILED")
+                    return
+                end
                 self:_refresh_parked()
             else
                 local observed, obs_reason = self.controller:observe(receipt)
                 if not observed then
-                    if obs_reason == "MUTATION_QUARANTINED" then
-                        self.native.pending = nil
-                        self.pending = nil
-                        self:_fault_unit(unit, obs_reason)
-                        return
+                    self.native.pending = nil
+                    self.pending = nil
+                    if self.deps.storage:get(self.deps.core.G.journal) == 2 then
+                        pcall(self.controller.quarantine_delivery, self.controller)
                     end
-                    error(obs_reason or "HOST_OPERATION_FAILED", 0)
+                    self:_fault_unit(unit, obs_reason or "HOST_OPERATION_FAILED")
+                    return
                 end
             end
             self.pending = nil
             return
         end
-        local receipt, reason = self.native:observe(self.pending)
-        if receipt == nil and reason == "DELIVERY_SETTLING" then
-            assert(self.pending.kind == "deliver", "UNEXPECTED_SETTLING_SOURCE")
+        local source_index = self.pending.index
+        local ok, receipt, reason = pcall(self.native.observe, self.native, self.pending)
+        if ok and receipt == nil and reason == "DELIVERY_SETTLING" then
+            self.native.pending = nil
+            self.pending = nil
+            pcall(self.controller.quarantine_source, self.controller, source_index)
+            self:_fault_source(source_index, "UNEXPECTED_SETTLING_SOURCE")
             return
         end
-        require_result(receipt, reason)
-        require_result(self.controller:observe(receipt))
+        if not ok or not receipt then
+            local err = (not ok and receipt) or reason or "HOST_OPERATION_FAILED"
+            self.native.pending = nil
+            self.pending = nil
+            pcall(self.controller.quarantine_source, self.controller, source_index)
+            self:_fault_source(source_index, err)
+            return
+        end
+        local c_ok, observed, obs_reason = pcall(self.controller.observe, self.controller, receipt)
+        if not c_ok or not observed then
+            local err = (not c_ok and observed) or obs_reason or "HOST_OPERATION_FAILED"
+            self.native.pending = nil
+            self.pending = nil
+            pcall(self.controller.quarantine_source, self.controller, source_index)
+            self:_fault_source(source_index, err)
+            return
+        end
         self.pending = nil
         return
     end
     if self:_settle_parked(assignments, tick, area) then return end
     if self.native.observe_container_latches then
-        local observed,monitor=self.native:observe_container_latches(assignments,self.deps.core.PHASE.confirmed)
-        require_result(observed,monitor)
-        self.container_latch_monitor=monitor==true
+        local l_ok, observed, monitor = pcall(self.native.observe_container_latches, self.native, assignments,
+            self.deps.core.PHASE.confirmed)
+        if not l_ok or not observed then
+            self:_fault_check("container_latch", (not l_ok and observed) or monitor or "HOST_OPERATION_FAILED")
+        else
+            self.container_latch_monitor = monitor == true
+        end
     end
     -- The Sahuagin treasury's rewards the king's reply could not hand over yet.
-    if self.native.retry_handovers then require_result(self.native:retry_handovers(assignments,self.deps.core.PHASE)) end
-    if self.guard_pending then
-        for _, request in ipairs(self.guard_pending) do
-            local receipt, reason = self.guard:observe_guard(request)
-            require_result(receipt, reason)
-            require_result(self.controller:confirm_source_guard(receipt))
-            self.guarded[request.index].bound = true
+    if self.native.retry_handovers then
+        local h_ok, handed, h_err = pcall(self.native.retry_handovers, self.native, assignments, self.deps.core.PHASE)
+        if not h_ok or not handed then
+            self:_fault_check("handover_retry", (not h_ok and handed) or h_err or "HOST_OPERATION_FAILED")
         end
-        self.guard_pending, self.guard_monitor = nil, true
+    end
+    if self.guard_pending then
+        local any_bound = false
+        for _, request in ipairs(self.guard_pending) do
+            local ok, err = pcall(function()
+                local receipt, reason = self.guard:observe_guard(request)
+                require_result(receipt, reason)
+                require_result(self.controller:confirm_source_guard(receipt))
+                self.guarded[request.index].bound = true
+                any_bound = true
+            end)
+            if not ok then
+                pcall(self.controller.quarantine_source, self.controller, request.index)
+                self.guarded[request.index].bound = nil
+                self.guarded[request.index].removal_pending = nil
+                self:_fault_source(request.index, err)
+            end
+        end
+        self.guard_pending = nil
+        if any_bound then self.guard_monitor = true end
         return
     end
     -- Guard requests are independent observations. Register them together, then
@@ -366,11 +452,21 @@ function Host:_step(tick)
     local requests = {}
     for index in ipairs(self.bundle.manifest.sources) do
         local phase, state = source_phases[index], self.guarded and self.guarded[index]
-        if state and not state.bound and phase ~= self.deps.core.PHASE.confirmed and
-            phase ~= self.deps.core.PHASE.kept then
-            assert(phase == self.deps.core.PHASE.pending or phase == self.deps.core.PHASE.protected,
-                "SOURCE_NOT_READY")
-            requests[#requests + 1] = require_result(self.controller:source_guard_request(index))
+        if state and not state.bound and not self.faulted_sources[index] and
+            phase ~= self.deps.core.PHASE.confirmed and phase ~= self.deps.core.PHASE.kept and
+            phase ~= self.deps.core.PHASE.quarantined then
+            if phase ~= self.deps.core.PHASE.pending and phase ~= self.deps.core.PHASE.protected then
+                pcall(self.controller.quarantine_source, self.controller, index)
+                self:_fault_source(index, "SOURCE_NOT_READY")
+            else
+                local r_ok, req, r_err = pcall(self.controller.source_guard_request, self.controller, index)
+                if not r_ok or not req then
+                    pcall(self.controller.quarantine_source, self.controller, index)
+                    self:_fault_source(index, (not r_ok and req) or r_err or "HOST_OPERATION_FAILED")
+                else
+                    requests[#requests + 1] = req
+                end
+            end
         end
     end
     if #requests > 0 then self.guard_pending = requests; return end
@@ -382,39 +478,96 @@ function Host:_step(tick)
         self.removal_cursor = self.removal_cursor % #order + 1
         observe_removal[order[self.removal_cursor]] = true
     end
+    local sources_waiting = false
     -- Every original must be removed or protected before exposing any rewards.
     for index, source in ipairs(self.bundle.manifest.sources) do
         local phase, state = source_phases[index], self.guarded and self.guarded[index]
-        if phase == self.deps.core.PHASE.kept then
-            -- This campaign left the item at its original source.
+        if phase == self.deps.core.PHASE.kept or phase == self.deps.core.PHASE.quarantined or
+            self.faulted_sources[index] then
+            -- Left at its original source, or isolated by a per-source fault.
         elseif state and phase ~= self.deps.core.PHASE.confirmed then
-            assert(phase == self.deps.core.PHASE.pending or phase == self.deps.core.PHASE.protected,
-                "SOURCE_NOT_READY")
-            assert(state.bound, "SOURCE_GUARD_INACTIVE")
-            if state.removal_pending then
+            if (phase ~= self.deps.core.PHASE.pending and phase ~= self.deps.core.PHASE.protected) or not state.bound then
+                local err = not state.bound and "SOURCE_GUARD_INACTIVE" or "SOURCE_NOT_READY"
+                pcall(self.controller.quarantine_source, self.controller, index)
+                state.removal_pending, state.bound = nil, nil
+                self:_fault_source(index, err)
+            elseif state.removal_pending then
                 local receipt, reason = nil, "SOURCE_NOT_LOADED"
-                if observe_removal[index] then receipt, reason = self.guard:observe_removal(state.removal_pending) end
-                if receipt == nil and reason == "SOURCE_NOT_LOADED" then
+                local o_ok = true
+                if observe_removal[index] then
+                    o_ok, receipt, reason = pcall(self.guard.observe_removal, self.guard, state.removal_pending)
+                end
+                if o_ok and receipt == nil and reason == "SOURCE_NOT_LOADED" then
                     -- Waiting for physical proof never withholds an already
                     -- protected source's reward and never repeats suppression.
+                elseif not o_ok or not receipt then
+                    state.removal_pending, state.bound = nil, nil
+                    if phase == self.deps.core.PHASE.pending then
+                        pcall(self.controller.quarantine_source, self.controller, index)
+                    end
+                    self:_fault_source(index, (not o_ok and receipt) or reason or "HOST_OPERATION_FAILED")
                 else
-                    require_result(receipt, reason)
-                    require_result(self.controller:confirm_guarded_source_removal(receipt))
-                    state.removal_pending, state.bound, phase = nil, nil, self.deps.core.PHASE.confirmed
+                    local c_ok, c_res, c_err = pcall(self.controller.confirm_guarded_source_removal,
+                        self.controller, receipt)
+                    if not c_ok or not c_res then
+                        state.removal_pending, state.bound = nil, nil
+                        self:_fault_source(index, (not c_ok and c_res) or c_err or "HOST_OPERATION_FAILED")
+                    else
+                        state.removal_pending, state.bound, phase = nil, nil, self.deps.core.PHASE.confirmed
+                    end
                 end
             else
-                state.removal_pending = require_result(self.controller:guarded_source_removal_request(index))
+                local rr_ok, req, rr_err = pcall(self.controller.guarded_source_removal_request,
+                    self.controller, index)
+                if not rr_ok or not req then
+                    state.removal_pending, state.bound = nil, nil
+                    self:_fault_source(index, (not rr_ok and req) or rr_err or "HOST_OPERATION_FAILED")
+                else
+                    state.removal_pending = req
+                end
             end
-            if phase ~= self.deps.core.PHASE.confirmed then self.guard_monitor = true end
+            if not self.faulted_sources[index] and phase ~= self.deps.core.PHASE.confirmed and
+                phase ~= self.deps.core.PHASE.quarantined then
+                self.guard_monitor = true
+            end
         elseif phase ~= 2 then
-            assert(phase == 0, "SOURCE_NOT_READY")
-            local witness = require_result(self.native:inspect_source(source.id))
-            local command = require_result(self.controller:begin_source(index, witness))
-            self.pending = command
-            require_result(self.native:execute(command))
-            return
+            if phase ~= 0 then
+                pcall(self.controller.quarantine_source, self.controller, index)
+                self:_fault_source(index, "SOURCE_NOT_READY")
+            elseif retry_ready(self.deferred_sources[index], tick, area) then
+                local ok, witness, reason = pcall(self.native.inspect_source, self.native, source.id)
+                if ok and witness then
+                    self.deferred_sources[index] = nil
+                    local b_ok, command, b_err = pcall(self.controller.begin_source, self.controller, index, witness)
+                    if not b_ok or not command then
+                        pcall(self.controller.quarantine_source, self.controller, index)
+                        self:_fault_source(index, (not b_ok and command) or b_err or "HOST_OPERATION_FAILED")
+                    else
+                        self.pending = command
+                        local exec_ok, executed, exec_reason = pcall(self.native.execute, self.native, command)
+                        if not exec_ok or not executed then
+                            local err = (not exec_ok and executed) or exec_reason or "HOST_OPERATION_FAILED"
+                            self.native.pending = nil
+                            self.pending = nil
+                            pcall(self.controller.quarantine_source, self.controller, index)
+                            self:_fault_source(index, err)
+                        end
+                        return
+                    end
+                elseif ok and (Host.DEFERRABLE[reason] or reason == "SOURCE_NOT_ALIVE") then
+                    self.deferred_sources[index] = make_deferral(reason, tick, area, false)
+                    sources_waiting = true
+                else
+                    local err = (not ok and witness) or reason or "HOST_OPERATION_FAILED"
+                    pcall(self.controller.quarantine_source, self.controller, index)
+                    self:_fault_source(index, err)
+                end
+            else
+                sources_waiting = true
+            end
         end
     end
+    if sources_waiting then return end
     local phases, waiting = self.deps.core.PHASE, false
     for _, assignment in ipairs(assignments) do
         local phase = assignment.delivery_phase
@@ -433,20 +586,25 @@ function Host:_step(tick)
                         assignment.target_id, assignment.source_id, assignment.unit)
                     if ok and witness then
                         self.deferred[assignment.unit] = nil
-                        local command = require_result(self.controller:begin_delivery(assignment.unit, witness))
-                        self.pending = command
-                        local exec_ok, executed, exec_reason = pcall(self.native.execute, self.native, command)
-                        if not exec_ok or not executed then
-                            local err = (not exec_ok and executed) or exec_reason or "HOST_OPERATION_FAILED"
-                            self.native.pending = nil
-                            self.pending = nil
-                            if self.deps.storage:get(self.deps.core.G.journal) == 2 then
-                                require_result(self.controller:quarantine_delivery())
+                        local b_ok, command, b_err = pcall(self.controller.begin_delivery, self.controller,
+                            assignment.unit, witness)
+                        if not b_ok or not command then
+                            self:_fault_unit(assignment.unit, (not b_ok and command) or b_err or "HOST_OPERATION_FAILED")
+                        else
+                            self.pending = command
+                            local exec_ok, executed, exec_reason = pcall(self.native.execute, self.native, command)
+                            if not exec_ok or not executed then
+                                local err = (not exec_ok and executed) or exec_reason or "HOST_OPERATION_FAILED"
+                                self.native.pending = nil
+                                self.pending = nil
+                                if self.deps.storage:get(self.deps.core.G.journal) == 2 then
+                                    pcall(self.controller.quarantine_delivery, self.controller)
+                                end
+                                self:_fault_unit(assignment.unit, err)
+                                return
                             end
-                            self:_fault_unit(assignment.unit, err)
                             return
                         end
-                        return
                     elseif ok and reason == "TARGET_GONE" then
                         self.deferred[assignment.unit] = nil
                         require_result(self.controller:lose_delivery(assignment.unit))
@@ -477,6 +635,7 @@ function Host:poll()
     if self.status == "disabled" or self.status == "inactive" or
         (self.status == "complete" and not self.guard_monitor and not self.container_latch_monitor and
          not (self.native and self.native.owes_handover and self.native:owes_handover())) then return end
+    local was_active = (self.status == "running" or self.status == "complete")
     local ok, failure = pcall(function()
         if not self.deps.world() then return end
         local tick = self.deps.tick()
@@ -486,12 +645,23 @@ function Host:poll()
         self.last_tick = tick
         self:_step(tick)
     end)
-    if not ok then self:_disable(failure) end
+    if not ok then
+        if was_active then
+            if self.native then self.native.pending = nil end
+            self.pending = nil
+            if self.controller and self.deps.storage:get(self.deps.core.G.journal) ~= 0 then
+                pcall(self.controller.quarantine_unproven, self.controller)
+            end
+            self:_fault_check("step:" .. tostring(failure), failure)
+        else
+            self:_disable(failure)
+        end
+    end
 end
 
 function Host:inspect()
     local result = { status = self.status, error = self.error, tick = self.last_tick, deferred = {}, faulted = {},
-        source_guard_monitor = self.guard_monitor == true,
+        faulted_sources = {}, source_guard_monitor = self.guard_monitor == true,
         container_latch_monitor = self.container_latch_monitor == true }
     for unit, deferral in pairs(self.deferred) do
         result.deferred[#result.deferred + 1] = { unit = unit, reason = deferral.reason, retry = deferral.retry }
@@ -501,6 +671,10 @@ function Host:inspect()
         result.faulted[#result.faulted + 1] = { unit = unit, reason = reason }
     end
     table.sort(result.faulted, function(a, b) return a.unit < b.unit end)
+    for source, reason in pairs(self.faulted_sources) do
+        result.faulted_sources[#result.faulted_sources + 1] = { source = source, reason = reason }
+    end
+    table.sort(result.faulted_sources, function(a, b) return a.source < b.source end)
     if self.controller and self.controller.manifest then
         result.revision = self.controller.manifest.revision
         result.seed = self.deps.storage:get(self.deps.core.G.seed)

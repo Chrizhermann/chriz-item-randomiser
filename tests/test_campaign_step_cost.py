@@ -150,17 +150,19 @@ function cases.every_lease_and_removal_is_observed_within_a_cycle(Core,Host)
     for index=1,count do assert(proofs[index] and removals[index],tostring(index)) end
 end
 
-function cases.lapsed_lease_stops_the_host_within_a_cycle(Core,Host)
+function cases.lapsed_lease_isolates_only_that_source_within_a_cycle(Core,Host)
     local count=40
     for _,lapsed in ipairs({1,17,count}) do
         local f=setup(Core,Host,count)
         f.lease[source_id(lapsed)]=false
         for _=1,math.ceil(count/Host.LEASE_CHECKS) do
             f:poll()
-            if f.host.status=="disabled" then break end
+            if f.host.faulted_sources[lapsed] then break end
         end
-        assert(f.host.status=="disabled" and f.host.error:find("SOURCE_GUARD_INACTIVE",1,true),
-            tostring(f.host.error))
+        assert(f.host.status=="running"
+            and tostring(f.host.faulted_sources[lapsed]):find("SOURCE_GUARD_INACTIVE",1,true)
+            and f.values[string.format("flpr_s%04d",lapsed)]==Core.PHASE.quarantined+1,
+            tostring(f.host.faulted_sources[lapsed]))
     end
 end
 
@@ -197,18 +199,39 @@ function cases.writes_reach_the_save_and_change_the_state_version(Core,Host)
     assert(controller:assignments()[1].source_phase==Core.PHASE.confirmed)
 end
 
-function cases.value_changed_behind_the_controller_stops_the_campaign(Core,Host)
+function cases.value_changed_behind_the_controller_faults_without_stopping(Core,Host)
     for _,key in ipairs({"flpr_state","flpr_jkind","flpr_d0011","flpr_s0005","flpr_a0020","flpr_r16"}) do
         local f=setup(Core,Host,20)
         local kept=#f.host.controller.cache_order
         f.values[key]=(f.values[key] or 0)+1
+        local seen=nil
         for _=1,math.ceil(kept/Core.CACHE_CHECKS)+1 do
             f:poll()
-            if f.host.status=="disabled" then break end
+            for _,entry in ipairs(f.reports) do
+                if entry[1]=="fault" and tostring(entry[2]):find("GLOBAL_CHANGED",1,true) then
+                    seen=entry[2]
+                    break
+                end
+            end
+            if seen then break end
         end
-        assert(f.host.status=="disabled" and f.host.error:find("GLOBAL_CHANGED",1,true),
-            key..': '..tostring(f.host.error))
+        assert(f.host.status=="running" and seen,key..': '..tostring(seen))
     end
+    local f=setup(Core,Host,20)
+    local kept=#f.host.controller.cache_order
+    f.values.flpr_s0005=Core.PHASE.confirmed+1
+    local count=0
+    for _=1,math.ceil(kept/Core.CACHE_CHECKS)+1 do
+        f:poll()
+        for _,entry in ipairs(f.reports) do
+            if entry[1]=="fault" and tostring(entry[2]):find("GLOBAL_CHANGED",1,true) then count=count+1 end
+        end
+        if count>0 then break end
+    end
+    assert(count==1,tostring(count))
+    local before=#f.reports
+    for _=1,math.ceil(kept/Core.CACHE_CHECKS)+1 do f:poll() end
+    assert(f.host.status=="running" and #f.reports==before,#f.reports..'/'..before)
 end
 
 function cases.restore_reads_the_save_again(Core,Host)

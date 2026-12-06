@@ -16,7 +16,7 @@
 <h1>Chriz Item Randomiser</h1>
 <p><strong>Author:</strong> Christopher Hermann (<a href="https://github.com/Chrizhermann/chriz-item-randomiser">GitHub</a>).<br />
 <strong>Built on:</strong> <a href="https://github.com/FredrikLindgren/randomiser">Item Randomiser</a> by Fredrik Lindgren, also known as Wisp.<br />
-<strong>Version:</strong> 1.1.0 (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/releases">releases</a>).<br />
+<strong>Version:</strong> 1.1.1 (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/releases">releases</a>).<br />
 <strong>Languages:</strong> English; Polish game texts where Item Randomiser has them. The extended pools' reward texts and the texts of the options &ldquo;Include Kangaxx items&rdquo; and &ldquo;Cursed disguise item&rdquo; also in German. In other game languages these options show their English texts, and the quests that show reward texts stay out of the extended pools (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/blob/main/docs/translating-reward-texts.md">translations welcome</a>).</p>
 
 <h2>Overview</h2>
@@ -60,6 +60,13 @@
 
 <h2>Version history</h2>
 <ul>
+  <li><strong>1.1.1</strong> (2026-12-07): broad mod-item compatibility and per-item fault isolation. Active randomised adventures no longer stop when an unrecognised mod item or an unexpected runtime fault is encountered; reinstall CIR (<code>setup-cir.exe</code>) to apply the updated runtime (existing saves stay compatible).
+    <ul>
+      <li><strong>Mod resource character support:</strong> supports mod item and resource names containing <code>!</code>, <code>$</code>, <code>%</code>, <code>&amp;</code>, <code>+</code>, <code>=</code>, and <code>~</code> (such as container and Bag of Holding mods).</li>
+      <li><strong>Tolerant inventory &amp; queue inspection:</strong> inspects foreign inventory slots, flags, charges, and engine action messages without raising errors on unfamiliar mod items during quest rewards or loot handovers.</li>
+      <li><strong>Per-item &amp; per-source fault isolation:</strong> unexpected runtime faults now quarantine only the affected reward or source so nothing duplicates, append technical details to <code>randomiser-campaigns/last-error.txt</code>, and show a brief combat-log notice instead of disabling the campaign&apos;s randomiser.</li>
+    </ul>
+  </li>
   <li><strong>1.1.0</strong> (2026-12-06): Singleplayer <strong>Create Party</strong> (1&ndash;6 custom/imported party members) and <strong>Multiplayer Host</strong> support including multiplayer store delivery. Reinstall CIR (<code>setup-cir.exe</code>) so <code>UI.MENU</code> receives the new start hooks; existing saves keep their randomisation.
     <ul>
       <li><strong>Singleplayer Create Party:</strong> supports both direct Create Party entry (for campaigns/UIs that enforce party creation) and switching via <em>Create Party</em> inside Character Creation, keeping the pending run active across all party member slots until you press <em>Play</em> / <em>Done</em> and back out cleanly on cancel.</li>

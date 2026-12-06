@@ -1152,8 +1152,8 @@ function cases.StoppedHostForfeitsTheCountsOfARewardOnItsWay(Core)
     g.controller:destroy(); g.controller:forfeit_settle(); equal(g.writes, before)
 end
 
--- The world goes on without CIR after a stop: a save made then holds no counts
--- of a parked reward either, and stops on load, as one on its way does.
+-- A save with missing parked counts heals that unit to quarantined on load
+-- instead of stopping the campaign, so it can never be delivered twice.
 function cases.StoppedHostForfeitsTheCountsOfEveryParkedReward(Core)
     local f = parked(Core, "actor")
     f:suppress(2)
@@ -1161,8 +1161,14 @@ function cases.StoppedHostForfeitsTheCountsOfEveryParkedReward(Core)
     assert(f.controller:begin_delivery(2, witness))
     f.controller:forfeit_settle()
     equal(f.values.flpr_b0001, 0); equal(f.values.flpr_jsettle, 0); equal(f.values.flpr_jkind, 2)
-    failed("PARKED_EVIDENCE_INVALID", f:new_controller():restore())
-    -- A save made before the stop keeps them.
+    local restored = f:new_controller()
+    assert(restored:restore())
+    equal(restored:assignments()[1].delivery_phase, Core.PHASE.quarantined)
+    equal(f.values.flpr_b0001, 0)
+    failed("NOT_PARKED", restored:parked_request(1))
+    failed("MUTATION_PENDING", restored:begin_delivery(1, f:delivery_witness(1)))
+    assert(restored:quarantine_unproven())
+    failed("ALREADY_ATTEMPTED", restored:begin_delivery(1, f:delivery_witness(1)))
     local g = parked(Core, "actor")
     local saved = clone(g.values)
     g.controller:forfeit_settle(); equal(g.values.flpr_b0001, 0)
@@ -1262,7 +1268,12 @@ function cases.ParkedRewardNeedsItsCountsAndAValidNonceOnRestore(Core)
     for _, value in ipairs({ 0, -1 }) do
         local f = parked(Core, "actor")
         f.values.flpr_b0001 = value
-        failed("PARKED_EVIDENCE_INVALID", f:new_controller():restore())
+        local restored = f:new_controller()
+        assert(restored:restore())
+        equal(restored:assignments()[1].delivery_phase, Core.PHASE.quarantined)
+        equal(f.values.flpr_b0001, 0)
+        failed("NOT_PARKED", restored:parked_request(1))
+        failed("ALREADY_ATTEMPTED", restored:begin_delivery(1, f:delivery_witness(1)))
     end
     -- A cut write's nonce (an observation's or a settle's) stays until its
     -- settle: replaced where it is held, cleared where it is not.
@@ -1312,8 +1323,8 @@ function cases.ParkEveryWriteCutParksAgainOrRestoresParked(Core)
     end
 end
 
--- The host stops on such a cut (FLPRHost:_disable) and forfeits the counts: a
--- save made after it never parks or settles that reward.
+-- If a write cut leaves forfeited counts, restoring heals to quarantined (or
+-- keeps journal==2 unproven) so a later save never settles that reward.
 function cases.ParkWriteCutThenStopNeverSettlesFromALaterSave(Core)
     for _, when in ipairs({ "fail_before", "fail_after" }) do
         for cut = 1, 3 do
@@ -1323,12 +1334,14 @@ function cases.ParkWriteCutThenStopNeverSettlesFromALaterSave(Core)
             f[when] = nil
             f.controller:forfeit_settle()
             local controller = f:new_controller()
-            local restored, reason = controller:restore()
-            if restored then
-                equal(f.values.flpr_jkind, 2)
+            assert(controller:restore())
+            if f.values.flpr_jkind == 2 then
                 failed("PENDING_RELOAD_UNPROVEN", controller:park_unproven())
             else
-                equal(reason, "PARKED_EVIDENCE_INVALID")
+                equal(controller:assignments()[1].delivery_phase, Core.PHASE.quarantined)
+                equal(f.values.flpr_b0001, 0)
+                failed("NOT_PARKED", controller:parked_request(1))
+                failed("ALREADY_ATTEMPTED", controller:begin_delivery(1, f:delivery_witness(1)))
             end
         end
     end

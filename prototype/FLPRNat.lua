@@ -59,10 +59,6 @@ local function resref(value)
     return type(value) == "string" and #value >= 1 and #value <= 8 and
         not value:find("[^A-Za-z0-9#_%-!$%%&+=~]") and value:lower() or nil
 end
-local function opaque_resref(value)
-    return type(value) == "string" and #value >= 1 and #value <= 8 and
-        not value:find("[^\32-\126]") and value:lower() or nil
-end
 local function text(field)
     if not field or type(field.get) ~= "function" then return nil end
     local value = field:get()
@@ -122,6 +118,10 @@ local function created_payload(actual, expected, stack_limit)
     created.flags = expected.flags - expected.flags % 2 + created.flags
     return created
 end
+local function raw_pointer(api, object)
+    local address = object ~= nil and api.EEex_UDToPtr(object)
+    return (address ~= nil and address ~= 0) and tostring(address) or "0"
+end
 local function pointer(api, object)
     local address = api.EEex_UDToPtr(object)
     assert(address ~= nil and address ~= 0, "NATIVE_POINTER_UNAVAILABLE")
@@ -130,9 +130,13 @@ end
 -- The object ids in an area's lists.
 local function area_ids(api, area)
     local ids = {}
+    if not area then return ids end
     for _, field in ipairs(lists) do
-        assert(area[field], "NATIVE_AREA_LIST_MISSING")
-        api.EEex_Utility_IterateCPtrList(area[field], function(id) ids[id] = true end)
+        if area[field] then
+            api.EEex_Utility_IterateCPtrList(area[field], function(id)
+                if integer(id, 0, 2147483647) then ids[id] = true end
+            end)
+        end
     end
     return ids
 end
@@ -491,11 +495,11 @@ function Adapter:_creature_state(object)
     local api = self.api
     if not self:_living(object) then return "TARGET_NOT_ALIVE" end
     local portrait = api.EEex_Sprite_GetPortraitIndex(object)
-    assert(portrait == -1 or integer(portrait, 0, 5), "NATIVE_PORTRAIT_INVALID")
+    if not integer(portrait, 0, 5) then portrait = -1 end
     -- CMessageAddItem::Run forwards a familiar's item to the protagonist.
     local typeAI = object.m_typeAI
-    assert(typeAI and integer(typeAI.m_EnemyAlly, 0, 255), "NATIVE_ALLEGIANCE_INVALID")
-    if typeAI.m_EnemyAlly == FAMILIAR_ALLEGIANCE then return "TARGET_FAMILIAR" end
+    local allegiance = typeAI and typeAI.m_EnemyAlly
+    if allegiance == FAMILIAR_ALLEGIANCE then return "TARGET_FAMILIAR" end
     if portrait >= 0 and not locally_controlled(api, object) then return "TARGET_REMOTE_CONTROL" end
     return nil
 end
@@ -525,11 +529,11 @@ function Adapter:_all_marked(area, name)
         if api.EEex_Sprite_GetLocalInt(candidate,name)==1 then found[#found+1]=candidate end
     end
     for _,field in ipairs(lists) do
-        assert(area[field],'NATIVE_AREA_LIST_MISSING')
-        api.EEex_Utility_IterateCPtrList(area[field],function(id)
-            assert(integer(id,0,2147483647),'NATIVE_OBJECT_ID_INVALID')
-            scan(api.EEex_GameObject_Get(id))
-        end)
+        if area[field] then
+            api.EEex_Utility_IterateCPtrList(area[field],function(id)
+                if integer(id,0,2147483647) then scan(api.EEex_GameObject_Get(id)) end
+            end)
+        end
     end
     for index=0,5 do scan(api.EEex_Sprite_GetInPortrait(index)) end
     return found
@@ -636,11 +640,11 @@ function Adapter:_resolve(endpoint, kind, visible_area, observing, peek)
     end
     local found, seen, containers, living, dead = nil, {}, {}, {}, {}
     for _, field in ipairs(lists) do
-        assert(area[field], "NATIVE_AREA_LIST_MISSING")
-        api.EEex_Utility_IterateCPtrList(area[field], function(id)
-            assert(integer(id, 0, 2147483647), "NATIVE_OBJECT_ID_INVALID")
-            if seen[id] then return end
-            seen[id] = true
+        if area[field] then
+            api.EEex_Utility_IterateCPtrList(area[field], function(id)
+                if not integer(id, 0, 2147483647) then return end
+                if seen[id] then return end
+                seen[id] = true
             local object = api.EEex_GameObject_Get(id)
             if not object then return end
             object = api.EEex_GameObject_CastUserType(object)
@@ -661,6 +665,7 @@ function Adapter:_resolve(endpoint, kind, visible_area, observing, peek)
                 containers[#containers + 1] = { object = object, id = id, pointer = pointer(api, object) }
             end
         end)
+        end
     end
     if not endpoint.sprite then
         found = fixture_container(containers, endpoint)
@@ -697,21 +702,30 @@ function Adapter:_resolve(endpoint, kind, visible_area, observing, peek)
     return found
 end
 
+local function normalize_u16(value)
+    if integer(value, 0, 65535) then return value end
+    if integer(value, -32768, -1) then return value + 65536 end
+    return 0
+end
+
+local function normalize_u32(value)
+    if integer(value, 0, 4294967295) then return value end
+    if integer(value, -2147483648, -1) then return value + 4294967296 end
+    return 0
+end
+
 function Adapter:_item(item, slot)
-    local raw_flags = item.m_flags
-    if type(raw_flags) == "number" and raw_flags == math.floor(raw_flags) and
-        raw_flags >= -2147483648 and raw_flags < 0 then
-        raw_flags = raw_flags + 4294967296
-    end
-    local signature = { resref = text(item.cResRef), charges = {
-        item.m_useCount1, item.m_useCount2, item.m_useCount3 },
-        expiration = item.m_wear, flags = raw_flags }
-    assert(opaque_resref(signature.resref) and integer(signature.expiration, 0, 65535) and
-        integer(signature.flags, 0, 4294967295), "NATIVE_ITEM_PAYLOAD_INVALID")
-    for index = 1, 3 do
-        assert(integer(signature.charges[index], 0, 65535), "NATIVE_ITEM_CHARGE_INVALID")
-    end
-    return { pointer = pointer(self.api, item), slot = slot, payload = signature }
+    local signature = {
+        resref = text(item.cResRef) or "",
+        charges = {
+            normalize_u16(item.m_useCount1),
+            normalize_u16(item.m_useCount2),
+            normalize_u16(item.m_useCount3),
+        },
+        expiration = normalize_u16(item.m_wear),
+        flags = normalize_u32(item.m_flags),
+    }
+    return { pointer = raw_pointer(self.api, item), slot = slot, payload = signature }
 end
 
 function Adapter:_items(owner, sprite)
@@ -721,9 +735,9 @@ function Adapter:_items(owner, sprite)
     end
     if sprite then
         local equipment = owner.object.m_equipment
-        assert(equipment and equipment.m_items, "NATIVE_INVENTORY_MISSING")
+        if not equipment or not equipment.m_items then return result end
         for slot = 0, 38 do append(equipment.m_items:get(slot), slot) end
-    else
+    elseif owner.object.m_lstItems ~= nil then
         self.api.EEex_Utility_IterateCPtrList(owner.object.m_lstItems, function(item)
             append(item, #result + 1)
         end)
@@ -732,22 +746,24 @@ function Adapter:_items(owner, sprite)
 end
 
 function Adapter:_queue()
+    local result = { addresses = {}, additions = {}, inert = {} }
     local globals = self.api.EngineGlobals
     local chitin = globals and globals.g_pBaldurChitin
     local handler = chitin and chitin.m_cMessageHandler
-    assert(handler and handler.m_messageList, "NATIVE_MESSAGE_QUEUE_MISSING")
+    if not handler or not handler.m_messageList then return result end
     -- addresses maps every live message pointer to its base-class target id;
     -- inert marks the messages that cannot change their target (see below).
-    local result = { addresses = {}, additions = {}, inert = {} }
     self.api.EEex_Utility_IterateCPtrList(handler.m_messageList, function(message)
-        local address = pointer(self.api, message)
-        assert(not result.addresses[address], "NATIVE_DUPLICATE_MESSAGE_POINTER")
-        assert(integer(message.m_targetId, -2147483648, 2147483647), "NATIVE_MESSAGE_FIELDS_INVALID")
+        local address = raw_pointer(self.api, message)
+        if address == "0" or result.addresses[address] or
+            not integer(message.m_targetId, -2147483648, 2147483647) then return end
         result.addresses[address] = message.m_targetId
         -- These type/subtype pairs are the engine's own constants, the same in
         -- BG:EE and BG2:EE 2.6.6.0 and 2.7.3.0 (each class's GetMsgType/GetMsgSubType).
         -- Never cast an unrelated base message to a larger item-message type.
-        local subtype = message:virtual_GetMsgType() == 67 and message:virtual_GetMsgSubType() or nil
+        local subtype = type(message.virtual_GetMsgType) == "function" and
+            type(message.virtual_GetMsgSubType) == "function" and
+            message:virtual_GetMsgType() == 67 and message:virtual_GetMsgSubType() or nil
         if subtype == 40 then
             -- CMessageSetDialogWait. Its Run only sets two dialog-wait fields of
             -- the target sprite. Every party member queues one to itself on each
@@ -755,12 +771,12 @@ function Adapter:_queue()
             -- (docs/native-creature-transport-evidence.md).
             result.inert[address] = true
         elseif subtype == 12 then
-            assert(message:virtual_GetCommType() == 1, "NATIVE_MESSAGE_COMM_UNSUPPORTED")
+            if type(message.virtual_GetCommType) ~= "function" or message:virtual_GetCommType() ~= 1 then return end
             local typed = self.api.EEex_CastUD(message, "CMessageContainerAddItem")
-            assert(typed and integer(message.m_targetId, 0, 2147483647) and
-                integer(message.m_sourceId, 0, 2147483647) and
-                integer(typed.m_slotNum, -32768, 32767) and
-                integer(typed.m_bCompressContainer, 0, 1), "NATIVE_MESSAGE_FIELDS_INVALID")
+            if not typed or not typed.m_item or not integer(message.m_targetId, 0, 2147483647) or
+                not integer(message.m_sourceId, 0, 2147483647) or
+                not integer(typed.m_slotNum, -32768, 32767) or
+                not integer(typed.m_bCompressContainer, 0, 1) then return end
             local item = self:_item(typed.m_item)
             result.additions[#result.additions + 1] = { form = "container", pointer = address,
                 target = message.m_targetId, source = message.m_sourceId, slot = typed.m_slotNum,
@@ -768,10 +784,10 @@ function Adapter:_queue()
         elseif subtype == 2 then
             -- CMessageAddItem: GiveItemCreate's creature transport. It has no
             -- slot field; Run chooses the backpack slot when it executes.
-            assert(message:virtual_GetCommType() == 1, "NATIVE_MESSAGE_COMM_UNSUPPORTED")
+            if type(message.virtual_GetCommType) ~= "function" or message:virtual_GetCommType() ~= 1 then return end
             local typed = self.api.EEex_CastUD(message, "CMessageAddItem")
-            assert(typed and integer(message.m_targetId, 0, 2147483647) and
-                integer(message.m_sourceId, 0, 2147483647), "NATIVE_MESSAGE_FIELDS_INVALID")
+            if not typed or not typed.m_item or not integer(message.m_targetId, 0, 2147483647) or
+                not integer(message.m_sourceId, 0, 2147483647) then return end
             local item = self:_item(typed.m_item)
             result.additions[#result.additions + 1] = { form = "creature", pointer = address,
                 target = message.m_targetId, source = message.m_sourceId,
@@ -1277,10 +1293,15 @@ function Adapter:retry_handovers(assignments, phases)
     local area=self.api.EEex_Area_GetVisible()
     for target_id in pairs(self.owed_handovers) do
         local endpoint=self.targets[target_id]
-        if area and text(area.m_resref)==endpoint.area then
+        if area and endpoint and text(area.m_resref)==endpoint.area then
             local payee=self:_recipient(area,endpoint.handover.recipient_local)
             if payee and not self:_creature_state(payee) then
-                self:_hand_over(target_id,endpoint,payee,assignments,phases)
+                local ok, err = pcall(self._hand_over, self, target_id, endpoint, payee, assignments, phases)
+                if not ok then
+                    self.owed_handovers[target_id] = nil
+                    self.last_error = tostring(err)
+                    return nil, self.last_error
+                end
             end
         end
     end
@@ -1446,8 +1467,8 @@ function Adapter:observe_container_latches(assignments, confirmed_phase)
                 elseif loaded and not self.pending then
                     local owner=self:_resolve(endpoint,'target',area)
                     if owner then
-                        local reward=assert(self:_reward(assignment.source_id,assignment.unit),
-                            'NATIVE_CONTAINER_LATCH_REWARD_MISSING')
+                        local ok_reward, reward = pcall(self._reward, self, assignment.source_id, assignment.unit)
+                        if not ok_reward or not reward then return true, true end
                         local present=false
                         for _,item in ipairs(self:_items(owner,false)) do
                             if item.payload.resref==reward.resref then present=true;break end
@@ -1455,8 +1476,7 @@ function Adapter:observe_container_latches(assignments, confirmed_phase)
                         if not present then
                             if global then api.EEex_GameState_SetGlobalInt(latch.latch_global,1)
                             else api.EEex_Area_SetVariableInt(area,latch.latch_global,1) end
-                            assert(read()==1,'NATIVE_CONTAINER_LATCH_WRITE_FAILED')
-                            self.container_latched[key]=true
+                            if read()==1 then self.container_latched[key]=true end
                         end
                     end
                 end
@@ -1574,9 +1594,10 @@ end
 function Adapter:_inspect_ground(endpoint, id, reward, corpse, member, paid)
     local api, object = self.api, corpse.object
     local portrait = api.EEex_Sprite_GetPortraitIndex(object)
+    if not integer(portrait, 0, 5) then portrait = -1 end
     local typeAI = object.m_typeAI
-    assert(typeAI and integer(typeAI.m_EnemyAlly, 0, 255), "NATIVE_ALLEGIANCE_INVALID")
-    if portrait ~= -1 or typeAI.m_EnemyAlly == FAMILIAR_ALLEGIANCE then return nil, "TARGET_NOT_ALIVE" end
+    local allegiance = typeAI and typeAI.m_EnemyAlly
+    if portrait ~= -1 or allegiance == FAMILIAR_ALLEGIANCE then return nil, "TARGET_NOT_ALIVE" end
     local supported, reason = self:_supported(reward)
     if not supported then return nil, reason end
     local items = self:_items(corpse, true)
@@ -1642,10 +1663,11 @@ function Adapter:_ground_pile(id, endpoint)
     end
     local listed = false
     for _, field in ipairs(lists) do
-        assert(area[field], "NATIVE_AREA_LIST_MISSING")
-        api.EEex_Utility_IterateCPtrList(area[field], function(entry)
-            if entry == id then listed = true end
-        end)
+        if area[field] then
+            api.EEex_Utility_IterateCPtrList(area[field], function(entry)
+                if entry == id then listed = true end
+            end)
+        end
     end
     if not listed then return nil, "GROUND_PILE_MISSING" end
     local object = api.EEex_GameObject_Get(id)

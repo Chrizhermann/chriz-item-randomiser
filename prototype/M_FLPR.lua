@@ -31,25 +31,6 @@ local function text(key)
     return key
 end
 
--- The details behind a player-facing message, for bug reports. The messages
--- name this file; only the latest failure is kept.
-local function record(context, reason)
-    local line = context .. ": " .. tostring(reason)
-    print("Chriz Item Randomiser " .. line)
-    local file = io.open(DATA .. "last-error.txt", "w")
-    if file then
-        file:write(os.date("%Y-%m-%d %H:%M:%S "), line, "\n")
-        file:close()
-    end
-end
-
--- Every native hook location is found in the running executable and its code
--- checked before patching (FLPRSite.lua), so a code mismatch means the runtime
--- could not find or confirm its hooks in this game's engine.
-local function failure_message(reason)
-    return tostring(reason):find("CODE_MISMATCH", 1, true) and "unsupported" or "setup_failed"
-end
-
 -- True only on a joined multiplayer client (not single-player, not the MP
 -- host). A client does not run Host:poll(), warnings or reward scripts.
 local function is_multiplayer_client()
@@ -61,6 +42,65 @@ local function is_multiplayer_client()
     return host == 0 or host == false
 end
 root.IsMultiplayerClient = is_multiplayer_client
+
+-- The details behind a player-facing message, for bug reports. The messages
+-- name this file; up to the last 100 failures of this session are kept.
+local session_errors, shown_faults = {}, {}
+
+local function notify_fault(context, reason, unit)
+    if context == "start" or context == "new-game" or context == "campaign" then return end
+    if type(Infinity_DisplayString) ~= "function" then return end
+    if type(EEex_GameState_GetGlobalInt) == "function" then
+        local ok_state, state = pcall(EEex_GameState_GetGlobalInt, "flpr_state")
+        if ok_state and state ~= 2 then return end
+    end
+    local key = tostring(context) .. ":" .. tostring(reason)
+    if shown_faults[key] then return end
+    shown_faults[key] = true
+    local label
+    if type(unit) == "number" and root.Host and root.Host.controller then
+        local ok_p, p = pcall(root.Host.controller.reward_payload, root.Host.controller, unit)
+        if ok_p and type(p) == "table" and type(p.resref) == "string" and p.resref ~= "" then
+            label = p.resref:upper()
+            if type(EEex_Resource_Demand) == "function" and type(Infinity_FetchString) == "function" then
+                local ok_h, header = pcall(EEex_Resource_Demand, p.resref, "ITM")
+                local ref = ok_h and header and (header.identifiedName or header.genericName)
+                if type(ref) == "number" and ref >= 0 then
+                    local ok_s, localized = pcall(Infinity_FetchString, ref)
+                    if ok_s and type(localized) == "string" and localized ~= "" then
+                        label = localized .. " (" .. label .. ")"
+                    end
+                end
+            end
+        end
+    end
+    if label then
+        Infinity_DisplayString("Chriz Item Randomiser: Could not place " .. label ..
+            "; continuing with all other items. Details: randomiser-campaigns/last-error.txt")
+    else
+        Infinity_DisplayString("Chriz Item Randomiser: Skipped a check due to an error; continuing with all other items. Details: randomiser-campaigns/last-error.txt")
+    end
+end
+
+local function record(context, reason, unit)
+    local line = context .. ": " .. tostring(reason)
+    print("Chriz Item Randomiser " .. line)
+    session_errors[#session_errors + 1] = os.date("%Y-%m-%d %H:%M:%S ") .. line
+    if #session_errors > 100 then table.remove(session_errors, 1) end
+    local file = io.open(DATA .. "last-error.txt", "w")
+    if file then
+        file:write(table.concat(session_errors, "\n"), "\n")
+        file:close()
+    end
+    if not is_multiplayer_client() then notify_fault(context, reason, unit) end
+end
+
+-- Every native hook location is found in the running executable and its code
+-- checked before patching (FLPRSite.lua), so a code mismatch means the runtime
+-- could not find or confirm its hooks in this game's engine.
+local function failure_message(reason)
+    return tostring(reason):find("CODE_MISMATCH", 1, true) and "unsupported" or "setup_failed"
+end
 
 -- Tells the player once per loaded game when its randomised items can no
 -- longer be handled: in the message log at once and, as a line there is easily
@@ -409,7 +449,8 @@ local ok, failure = pcall(function()
                 storage:set("flpr_done", 1)
                 assert(storage:get("flpr_done") == 1, "COMPLETION_MARKER_WRITE_FAILED")
             elseif status == "fault" then
-                record("unit " .. tostring(unit or "?"), reason)
+                local label = type(unit) == "number" and ("unit " .. tostring(unit)) or tostring(unit or "check")
+                record(label, reason, unit)
             else
                 record("campaign", reason)
                 -- A failed capture was undone (state 0); AcceptCharacter asks the player.
@@ -521,6 +562,7 @@ end
 -- adventure unrandomised.
 local function forget_new_game()
     root.NewGameIntent, root.Announce, root.Warned, root.ReportedSpellError = nil, nil, nil, nil
+    session_errors, shown_faults = {}, {}
     if root.Held then root.Held:destroy(); root.Held = nil end
     if root.Host then root.Host:destroy() end
     if root.SourceGate then root.SourceGate:reset() end
@@ -791,6 +833,7 @@ root.OnDestroyed = function()
         root.NewGameIntent = nil
     end
     root.Warned, root.ReportedSpellError = nil, nil
+    session_errors, shown_faults = {}, {}
     if root.Held then root.Held:destroy(); root.Held = nil end
     if root.Host then root.Host:destroy() end
 end

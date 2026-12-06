@@ -234,22 +234,31 @@ function cases.missing_frozen_revision_disables_without_fallback(Core,Host)
 end
 function cases.inflight_reload_never_replays(Core,Host)
     local f=setup(Core,Host); assert(f:capture()); f:poll(); f:poll(); assert(#f.events==1)
+    assert(f.values.flpr_s0001==2 and f.values.flpr_jkind==1)
     f.host:destroy(); f:poll(); f:poll()
-    assert(f.host.status=="disabled" and f.host.error=="PENDING_RELOAD_UNPROVEN")
-    for i=1,10 do f:poll() end
-    assert(#f.events==1)
+    assert(f.host.status=="running" and f.values.flpr_jkind==1 and f.values.flpr_jindex==2)
+    assert(f.values.flpr_s0001==4 and f.values.flpr_d0001==4)
+    local faulted=f.host:inspect().faulted_sources
+    assert(#faulted==1 and faulted[1].source==1 and faulted[1].reason=="PENDING_RELOAD_UNPROVEN")
+    f:finish()
+    assert(#f.events==5 and f.values.flpr_s0001==4 and f.values.flpr_d0001==4)
+    assert(f.values.flpr_d0002==3 and f.values.flpr_d0003==3)
 end
 function cases.failed_native_execute_never_repeats(Core,Host)
     local f=setup(Core,Host); assert(f:capture()); f.fail_execute=true; f:poll(); f:poll()
-    assert(f.host.status=="disabled" and f.host.error=="NATIVE_EXECUTION_FAILED")
-    for i=1,10 do f:poll() end
-    assert(#f.events==1 and f.values.flpr_jkind==1)
+    assert(f.host.status=="running" and f.values.flpr_jkind==0)
+    assert(f.values.flpr_s0001==4 and f.values.flpr_d0001==4)
+    f.fail_execute=nil; f:finish()
+    assert(#f.events==5 and f.values.flpr_s0001==4 and f.values.flpr_d0001==4)
+    assert(f.values.flpr_d0002==3 and f.values.flpr_d0003==3)
 end
 function cases.failed_native_observation_never_repeats(Core,Host)
     local f=setup(Core,Host); assert(f:capture()); f.fail_observe=true; f:poll(); f:poll(); f:poll()
-    assert(f.host.status=="disabled" and f.host.error=="NATIVE_OBSERVATION_FAILED")
-    for i=1,10 do f:poll() end
-    assert(#f.events==1)
+    assert(f.host.status=="running" and f.values.flpr_jkind==0)
+    assert(f.values.flpr_s0001==4 and f.values.flpr_d0001==4)
+    f.fail_observe=nil; f:finish()
+    assert(#f.events==5 and f.values.flpr_s0001==4 and f.values.flpr_d0001==4)
+    assert(f.values.flpr_d0002==3 and f.values.flpr_d0003==3)
 end
 function cases.completed_restore_never_duplicates_rewards(Core,Host)
     local f=setup(Core,Host); assert(f:capture()); f:finish(); assert(#f.events==6)
@@ -456,12 +465,17 @@ function cases.reward_whose_observation_cannot_tell_parks_instead_of_stopping(Co
         f.settle_result={arrived=1,holder="container"}; f:finish()
         assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.confirmed,reason)
     end
-    -- Begun without counts (CIR 1.0.2): it cannot park and still stops.
+    -- Begun without counts (CIR 1.0.2): an unsettled observation quarantines only that unit.
     local f=setup(Core,Host)
     assert(f:capture())
     for i=1,8 do f:poll() end
     f.unsettled="DELIVERY_QUEUE_CONFLICT"; f:poll()
-    assert(f.host.status=="disabled" and f.host.error=="DELIVERY_QUEUE_CONFLICT" and f.native_instances[#f.native_instances].unsettle_reason==nil)
+    assert(f.host.status=="running" and f.values.flpr_jkind==0 and f.native_instances[#f.native_instances].unsettle_reason==nil)
+    assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.quarantined)
+    assert(f.host:inspect().faulted[1].reason=="DELIVERY_QUEUE_CONFLICT")
+    f.unsettled=nil; f:finish()
+    assert(f.host:inspect().assignments[2].delivery_phase==Core.PHASE.confirmed)
+    assert(f.host:inspect().assignments[3].delivery_phase==Core.PHASE.confirmed)
 end
 function cases.parked_reward_that_did_not_arrive_is_delivered_again(Core,Host)
     local f=setup(Core,Host); f.settle=5; f.settle_result={arrived=0}; delivery_parked(f)
@@ -507,14 +521,22 @@ function cases.parked_reward_waits_for_its_place_like_a_delivery(Core,Host)
     assert(f.settles==1 and #f.events==6 and f.host.status=="running")
     f:poll(f.tick+Host.DEFER_TICKS); assert(f.settles==2)
     f.settle_result="TARGET_NOT_FIXTURE_GROUND_PILE"; f:poll(f.tick+Host.DEFER_TICKS)
-    assert(f.host.status=="running")
+    assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.quarantined)
+    f:poll()
+    assert(f.host.status=="complete")
     local faulted=f.host:inspect().faulted
     assert(#faulted==1 and faulted[1].unit==1 and faulted[1].reason=="TARGET_NOT_FIXTURE_GROUND_PILE")
-    assert(#f.reports==1 and f.reports[1][1]=="fault" and f.reports[1][2]=="TARGET_NOT_FIXTURE_GROUND_PILE")
+    assert(#f.reports==2 and f.reports[1][1]=="fault" and f.reports[1][2]=="TARGET_NOT_FIXTURE_GROUND_PILE" and
+        f.reports[2][1]=="complete")
 end
-function cases.reward_begun_without_counts_still_stops_when_the_party_leaves(Core,Host)
+function cases.reward_begun_without_counts_quarantines_only_unit_when_party_leaves(Core,Host)
     local f=setup(Core,Host); delivery_parked(f)
-    assert(f.host.status=="disabled" and f.host.error=="PARK_EVIDENCE_MISSING" and f.values.flpr_jkind==2)
+    assert(f.host.status=="running" and f.values.flpr_jkind==0)
+    assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.quarantined)
+    assert(f.host:inspect().faulted[1].reason=="PARK_EVIDENCE_MISSING")
+    f:finish()
+    assert(f.host:inspect().assignments[2].delivery_phase==Core.PHASE.confirmed)
+    assert(f.host:inspect().assignments[3].delivery_phase==Core.PHASE.confirmed)
 end
 function cases.reload_with_a_reward_on_its_way_parks_it(Core,Host)
     local f=setup(Core,Host); f.settle=5; f.settle_result={arrived=1,holder="container"}; assert(f:capture())
@@ -524,23 +546,28 @@ function cases.reload_with_a_reward_on_its_way_parks_it(Core,Host)
     assert(f.host.status=="running" and f.values.flpr_jkind==0 and f.settles==1)
     assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.confirmed)
     f:finish(); assert(#f.events==6)
-    -- Begun without counts (a CIR 1.0.2 save): it stops, as before.
+    -- Begun without counts: quarantines only unit 1 on reload and delivers the rest.
     f=setup(Core,Host); assert(f:capture())
     for i=1,8 do f:poll() end
     f.host:destroy(); f:poll(); f:poll()
-    assert(f.host.status=="disabled" and f.host.error=="PENDING_RELOAD_UNPROVEN" and #f.events==4)
+    assert(f.host.status=="running" and f.values.flpr_jkind==2 and f.values.flpr_jindex==2 and #f.events==5)
+    assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.quarantined)
+    assert(f.host:inspect().faulted[1].reason=="PENDING_RELOAD_UNPROVEN")
+    f:finish(); assert(#f.events==6)
+    assert(f.host:inspect().assignments[2].delivery_phase==Core.PHASE.confirmed)
+    assert(f.host:inspect().assignments[3].delivery_phase==Core.PHASE.confirmed)
 end
--- Stopped after a reward parked: a later save holds no counts of it and stops
--- on loading (Core:forfeit_settle); a save made before the stop keeps them.
+-- Stopped explicitly after a reward parked: Core:forfeit_settle clears counts so
+-- nothing duplicates, while loading auto-heals the forfeited unit to quarantined.
 function cases.stopped_host_forfeits_the_counts_of_its_parked_rewards(Core,Host)
     local f=setup(Core,Host); f.settle=5; f.settle_result="AREA_UNAVAILABLE"; delivery_parked(f)
     local before=copy(f.values)
     assert(before.flpr_b0001==5)
-    f.deps.area=function() error("HOST_WORLD_STOP",0) end
-    f:poll()
+    f.host:_disable("HOST_WORLD_STOP")
     assert(f.host.status=="disabled" and f.host.error=="HOST_WORLD_STOP" and f.values.flpr_b0001==0)
-    f.deps.area=nil; f.host:destroy(); f:poll(); f:poll()
-    assert(f.host.status=="disabled" and f.host.error=="PARKED_EVIDENCE_INVALID")
+    f.host:destroy(); f:poll(); f:poll()
+    assert(f.host.status=="running" and f.host:inspect().assignments[1].delivery_phase==Core.PHASE.quarantined)
+    f:finish()
     f.values=before; f.host:destroy(); f:poll(); f:poll()
     assert(f.host.status=="running" and f.values.flpr_b0001==5)
     assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.parked)
@@ -548,11 +575,13 @@ end
 function cases.stopped_host_never_settles_its_reward_on_its_way_from_a_later_save(Core,Host)
     local f=setup(Core,Host); f.settle=5; assert(f:capture())
     for i=1,8 do f:poll() end
-    f.deps.area=function() error("HOST_WORLD_STOP",0) end
-    f:poll()
+    f.host:_disable("HOST_WORLD_STOP")
     assert(f.host.status=="disabled" and f.values.flpr_jsettle==0 and f.values.flpr_jkind==2)
-    f.deps.area=nil; f.host:destroy(); f:poll(); f:poll()
-    assert(f.host.status=="disabled" and f.host.error=="PENDING_RELOAD_UNPROVEN" and #f.events==4)
+    f.host:destroy(); f:poll(); f:poll()
+    assert(f.host.status=="running" and f.values.flpr_jkind==2 and f.values.flpr_jindex==2 and #f.events==5)
+    assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.quarantined)
+    assert(f.host:inspect().faulted[1].reason=="PENDING_RELOAD_UNPROVEN")
+    f:finish(); assert(#f.events==6)
 end
 local function bootstrap(Core,Host,Globals,text,options)
     options=options or {}
@@ -1240,7 +1269,7 @@ function cases.bootstrap_messages_use_the_installed_game_text(Core,Host,Globals,
     assert(FLPRUI_Text("setup_failed"):find("could not randomise",1,true))
     Infinity_FetchString=nil; FLPR_TEXT=nil
 end
-function cases.bootstrap_stopped_campaign_tells_the_player_once(Core,Host,Globals,text)
+function cases.bootstrap_faulted_unit_logs_notice_once_without_stopping_campaign(Core,Host,Globals,text)
     local f=bootstrap(Core,Host,Globals,text)
     f.root.NewGame(); f.values.FLPR_FRESH=1; assert(f.root.AcceptCharacter(2)==2)
     local clock=EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime
@@ -1248,14 +1277,16 @@ function cases.bootstrap_stopped_campaign_tells_the_player_once(Core,Host,Global
     clock.m_gameTime=clock.m_gameTime+1; f.root.Poll()
     assert(f.root.Host.status=="running" and #f.shown==1 and f.shown[1]==FLPRUI_Text("ready"))
     f.fail_observe=true
-    for i=1,10 do clock.m_gameTime=clock.m_gameTime+1; f.root.Poll() end
-    assert(f.root.Host.status=="disabled" and f.error_file:find("campaign: NATIVE_OBSERVATION_FAILED",1,true),
+    clock.m_gameTime=clock.m_gameTime+1; f.root.Poll()
+    assert(f.root.Host.status=="running" and f.error_file:find("source:1: NATIVE_OBSERVATION_FAILED",1,true),
         tostring(f.error_file))
-    assert(#f.shown==2 and f.shown[2]==FLPRUI_Text("stopped"),tostring(f.shown[2]))
-    -- A line in the message log is easily missed: the info popup shows it too, once.
-    assert(#f.infos==1 and f.infos[1]==FLPRUI_Text("stopped"),tostring(f.infos[1]))
-    for i=1,3 do clock.m_gameTime=clock.m_gameTime+1; f.root.Poll() end
-    assert(#f.shown==2 and #f.infos==1)
+    -- Friendlier combat-log notice without a modal info popup; campaign keeps running.
+    assert(#f.infos==0 and #f.shown==2 and f.shown[2]:find("continuing with all other items",1,true),
+        tostring(f.shown[2]))
+    f.fail_observe=nil
+    for i=1,20 do clock.m_gameTime=clock.m_gameTime+1; f.root.Poll() end
+    assert(f.root.Host.status=="complete" and f.values.flpr_done==1)
+    assert(f.values.flpr_d0001==4 and f.values.flpr_d0002==3 and f.values.flpr_d0003==3)
 end
 function cases.bootstrap_runtime_that_cannot_start_warns_each_randomised_game_once(Core,Host,Globals,text)
     local f=bootstrap(Core,Host,Globals,text,{gate=true,allow_disabled=true,install_fail=true})

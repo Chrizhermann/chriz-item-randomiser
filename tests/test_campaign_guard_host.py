@@ -104,7 +104,8 @@ local function setup(Core,Host,options)
             if command.kind=="deliver" then
                 assert(f.values.flpr_s0002==(options.two_guarded and 6 or 3),
                     "SECOND_SOURCE_NOT_READY")
-                assert(f.values.flpr_s0001==(options.physical_only and 3 or 6),
+                assert(f.values.flpr_s0001==(options.physical_only and 3 or 6) or
+                    (f.values.flpr_s0001==4 and command.source_id~=GUARDED),
                     "GUARDED_SOURCE_NOT_PROTECTED")
             end
             f.events[#f.events+1]={kind=command.kind,source_id=command.source_id,
@@ -328,8 +329,8 @@ function cases.two_guards_keep_independent_removal_and_lease_state_across_reload
     assert(f.host.guard_monitor==true and #f.events==2)
 
     f.lease_active_by_id[GUARDED]=false
-    f:poll_until(function(x) return x.host.status=="disabled" end)
-    assert(#f.events==2 and f.values.flpr_s0001==6 and f.values.flpr_s0002==3)
+    f:poll_until(function(x) return x.values.flpr_s0001==4 end)
+    assert(f.host.status=="complete" and #f.events==2 and f.values.flpr_s0001==4 and f.values.flpr_s0002==3)
 end
 
 function cases.protected_restore_rebinds_frozen_revision_with_fresh_adapter(Core,Host)
@@ -349,16 +350,17 @@ function cases.protected_restore_rebinds_frozen_revision_with_fresh_adapter(Core
     assert(#f.events==3)
 end
 
-function cases.revoked_or_throwing_guard_disables_without_rebind(Core,Host)
+function cases.revoked_or_throwing_guard_quarantines_source_without_stopping_host(Core,Host)
     for _,failure in ipairs({"false","throw"}) do
         local f=setup(Core,Host); assert(f:capture())
         f:poll_until(function(x) return x.values.flpr_s0001==6 end)
         if failure=="throw" then f.lease_error=true else f.lease_active=false end
-        f:poll_until(function(x) return x.host.status=="disabled" end)
+        f:poll_until(function(x) return x.values.flpr_s0001==4 end)
         local count=#f.events
         f.lease_active=true
-        for _=1,5 do f:poll() end
-        assert(f.host.status=="disabled" and #f.guards==1 and #f.events==count)
+        f:poll_until(function(x) return x.host.status=="complete" end)
+        assert(#f.guards==1 and f.values.flpr_s0001==4 and f.values.flpr_d0001==4)
+        assert(f.values.flpr_d0002==3 and #f.events==count+1)
     end
 end
 
@@ -366,8 +368,10 @@ function cases.completed_host_still_detects_guard_loss(Core,Host)
     local f=setup(Core,Host); assert(f:capture())
     f:poll_until(function(x) return x.host.status=="complete" end)
     f.lease_active=false
-    f:poll_until(function(x) return x.host.status=="disabled" end)
-    assert(#f.guards==1 and #f.events==3 and f.values.flpr_s0001==6)
+    f:poll_until(function(x) return x.values.flpr_s0001==4 end)
+    assert(f.host.status=="complete" and #f.guards==1 and #f.events==3 and f.values.flpr_s0001==4)
+    local faulted=f.host:inspect().faulted_sources
+    assert(#faulted==1 and faulted[1].source==1 and faulted[1].reason=="SOURCE_GUARD_INACTIVE")
 end
 
 function cases.physically_confirmed_guarded_source_restores_without_rebind(Core,Host)
@@ -383,14 +387,15 @@ function cases.physically_confirmed_guarded_source_restores_without_rebind(Core,
     assert(#f.events==3)
 end
 
-function cases.pending_delivery_reload_never_replays(Core,Host)
+function cases.pending_delivery_reload_quarantines_unit_and_completes_rest(Core,Host)
     local f=setup(Core,Host); assert(f:capture())
     f:poll_until(function(x) return x.values.flpr_jkind==2 end)
     local count=#f.events
     f.host:destroy()
     f.host=Host.new(f.deps)
-    f:poll_until(function(x) return x.host.status=="disabled" end)
-    assert(#f.events==count and f.values.flpr_jkind==2)
+    f:poll_until(function(x) return x.host.status=="complete" end)
+    assert(f.values.flpr_jkind==0 and f.values.flpr_d0001==4 and f.values.flpr_d0002==3)
+    assert(#f.events==count+1)
 end
 
 function cases.ordinary_physical_campaign_unchanged(Core,Host)
@@ -490,10 +495,13 @@ function cases.full_preset_guards_batch_across_one_boundary_and_fail_closed(Core
             assert(#f.events==0 and not f.host.pending and f.values.flpr_jkind==0)
             assert((f.target_inspections or 0)==inspections and not f.source_inspections)
             if failure_index~=0 then
-                assert(f.host.status=='disabled' and f.host.error=='GUARD_BATCH_FAILURE')
-                assert(f.guard_observations==failure_index)
-                for _=1,3 do f:poll() end
-                assert(f.guard_observations==failure_index and #f.events==0)
+                assert(f.host.status=='running' and not f.host.guard_pending)
+                assert(f.guard_observations==count)
+                assert(f.values[string.format("flpr_s%04d",failure_index)]==4)
+                assert(f.host:inspect().faulted_sources[1].source==failure_index)
+                for index=1,count do
+                    if index~=failure_index then assert(f.host.guarded[index].bound) end
+                end
             else
                 assert(f.host.status=='running' and not f.host.guard_pending)
                 assert(f.guard_observations==observations+count)

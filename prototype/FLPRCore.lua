@@ -312,7 +312,10 @@ end
 
 function Controller:_check_cached(key)
     local kept = self.cache[key]
-    if kept ~= nil and self.storage:get(key) ~= kept then error("GLOBAL_CHANGED") end
+    if kept ~= nil and self.storage:get(key) ~= kept then
+        self:_clear_cache()
+        error("GLOBAL_CHANGED")
+    end
 end
 
 function Controller:_validate_cache()
@@ -672,9 +675,12 @@ function Controller:restore()
         if phase == Core.PHASE.held and not holding_target(frozen, shape, expected[index]) then
             return nil, "ASSIGNMENT_INVALID"
         end
-        -- Other units' counts are never read: only a parked unit has them.
+        -- Auto-heal a parked unit whose counts were cleared rather than refusing the save.
         if phase == Core.PHASE.parked and not integer(self:_get(name("b", index)), 1, 2147483647) then
-            return nil, "PARKED_EVIDENCE_INVALID"
+            self:_set(name("b", index), 0)
+            if self:_get(name("n", index)) ~= 0 then self:_set(name("n", index), 0) end
+            self:_set_phase("d", index, Core.PHASE.quarantined)
+            phase = Core.PHASE.quarantined
         end
         local nonce = self:_get(name("n", index))
         if nonce ~= 0 then
@@ -693,7 +699,9 @@ function Controller:restore()
             return nil, "HELD_NONCE_MISSING"
         end
         local source_phase = self:_phase("s", unit.source)
-        if phase > 0 and not disposition and source_phase ~= Core.PHASE.confirmed and source_phase ~= Core.PHASE.protected then
+        if phase > 0 and not disposition and phase ~= Core.PHASE.quarantined and
+            source_phase ~= Core.PHASE.confirmed and source_phase ~= Core.PHASE.protected and
+            source_phase ~= Core.PHASE.quarantined then
             return nil, "UNSUPPRESSED_REWARD"
         end
         if phase == 1 then pending_rewards = pending_rewards + 1 end
@@ -995,6 +1003,56 @@ function Controller:quarantine_delivery()
     self:_set_phase("d", index, Core.PHASE.quarantined)
     self:_set(G.journal, 0)
     return index
+end
+
+-- Aborts an in-flight or protected source guard failure for one source only,
+-- quarantining its pending deliveries so no unconfirmed source item duplicates.
+function Controller:quarantine_source(index)
+    if not self:_active() then return nil, "INACTIVE" end
+    if not integer(index, 1, #self.manifest.sources) then return nil, "INDEX_INVALID" end
+    if self:_get(G.journal) == 1 and self:_get(G.index) == index then
+        self:_set(G.journal, 0)
+    end
+    local phase = self:_phase("s", index)
+    if phase ~= Core.PHASE.confirmed and phase ~= Core.PHASE.kept and phase ~= Core.PHASE.quarantined then
+        self:_set_phase("s", index, Core.PHASE.quarantined)
+    end
+    self.source_guards[index], self.guard_requests[index], self.guard_removal_requests[index] = nil, nil, nil
+    for u, unit in ipairs(self.shape.units) do
+        if unit.source == index and self:_phase("d", u) == Core.PHASE.pending then
+            self:_set_phase("d", u, Core.PHASE.quarantined)
+        end
+    end
+    return index
+end
+
+function Controller:quarantine_parked(index)
+    if not self:_active() then return nil, "INACTIVE" end
+    if self:_get(G.journal) ~= 0 then return nil, "MUTATION_PENDING" end
+    if not integer(index, 1, #self.shape.units) then return nil, "INDEX_INVALID" end
+    if self:_phase("d", index) ~= Core.PHASE.parked then return nil, "NOT_PARKED" end
+    self.parked_requests[index] = nil
+    self:_set(name("b", index), 0)
+    if self:_get(name("n", index)) ~= 0 then self:_set(name("n", index), 0) end
+    self:_set_phase("d", index, Core.PHASE.quarantined)
+    return index
+end
+
+function Controller:quarantine_unproven()
+    if not self:_active() then return nil, "INACTIVE" end
+    local journal, index = self:_get(G.journal), self:_get(G.index)
+    if journal == 2 then
+        local id, err = self:quarantine_delivery()
+        if not id then return nil, err end
+        return "deliver", id
+    elseif journal == 1 then
+        local id, err = self:quarantine_source(index)
+        if not id then return nil, err end
+        return "suppress", id
+    elseif journal ~= 0 then
+        self:_set(G.journal, 0)
+    end
+    return "journal", 0
 end
 
 -- A parked reward is to be settled by an observation only: the request never
