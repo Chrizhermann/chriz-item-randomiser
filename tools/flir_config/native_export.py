@@ -72,7 +72,7 @@ def _name(value: str, identity: str) -> str:
 
 
 def _area(resource: str) -> str:
-    _require(re.fullmatch(r"are:[a-z0-9#_-]{1,8}", resource) is not None,
+    _require(re.fullmatch(r"are:[a-z0-9#_!$%&+=~-]{1,8}", resource) is not None,
              f"Native export needs an ARE resource: {resource}")
     return resource[4:].upper()
 
@@ -457,7 +457,7 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
         # and bits another mod set). An undroppable one (8) would never leave
         # a creature target.
         flags = record["flags"]
-        _require(re.fullmatch(r"[a-z0-9#_-]{1,8}", source["item"]) is not None and
+        _require(re.fullmatch(r"[a-z0-9#_!$%&+=~-]{1,8}", source["item"]) is not None and
                  record["expiration"] == 0 and type(flags) is int and 0 <= flags <= 0xFFFFFFFF and
                  not flags & 8 and item["flags"] & 12 == 12,
                  f"Native source requires an unexpired, visible droppable item: {identity}")

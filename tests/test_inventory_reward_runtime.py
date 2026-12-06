@@ -198,6 +198,8 @@ class InventoryRewardRuntimeTests(unittest.TestCase):
                     local Core={G={state='flpr_state'},PHASE={held=4,confirmed=2}}
                     local storage={get=function(_,key) assert(key=='flpr_state');return 2 end}
                     local root={}
+                    local recorded={}
+                    local function record(context,reason) recorded[#recorded+1]=context..': '..tostring(reason) end
                     local calls,failure,disabled=0,nil,nil
                     local function host(status)
                         return {status=status,controller={assignments=function() return {} end},
@@ -218,18 +220,19 @@ class InventoryRewardRuntimeTests(unittest.TestCase):
                     -- Stopped by the host: the reply goes on without a transfer.
                     root.Host=host('disabled')
                     assert(FLPR_Transfer({},59)==-1 and calls==1)
-                    -- Stopped elsewhere (the start, a spell callback, a handover).
-                    root.Host,root.Disabled=host('running'),'CAMPAIGN_HANDOVER_FAILED:x'
+                    -- Stopped elsewhere (the start, a host stop).
+                    root.Host,root.Disabled=host('running'),'start failed'
                     assert(FLPR_Transfer({},59)==-1 and calls==1)
                     root.Disabled,root.Host=nil,nil
                     root.Disabled='start failed'
                     assert(FLPR_Transfer({},72,2,1)==-1)
-                    -- A failed transfer stops CIR and lets this reply go on, and the next.
+                    -- A failed transfer records the fault and lets the reply go on without stopping CIR.
                     root.Disabled,root.Host,failure=nil,host('running'),'boom'
                     assert(FLPR_Transfer({},59)==-1 and calls==2)
-                    assert(root.Disabled=='CAMPAIGN_INVENTORY_TRANSFER_FAILED:boom')
-                    assert(disabled==root.Disabled and root.Host.status=='disabled')
-                    assert(FLPR_Transfer({},60)==-1 and calls==2)
+                    assert(recorded[1]=='transfer: boom')
+                    assert(root.Disabled==nil and disabled==nil and root.Host.status=='running')
+                    failure=nil
+                    assert(FLPR_Transfer({},60)==0 and calls==3)
                 ''')
 
 

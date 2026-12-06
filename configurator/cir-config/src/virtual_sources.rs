@@ -10,10 +10,10 @@ const FIELDS: [&str; 9] =
     ["id", "item", "resource", "resource_sha256", "adapter_id", "selector", "copies", "optional", "payload"];
 const PAYLOAD_FIELDS: [&str; 4] = ["resref", "expiration", "charges", "flags"];
 
-/// `[a-z0-9#_-]{1,8}`.
+/// `[a-z0-9#_!$%&+=~-]{1,8}`.
 fn is_item(text: &str) -> bool {
     (1..=8).contains(&text.len())
-        && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"#_-".contains(&byte))
+        && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"#_-!$%&+=~".contains(&byte))
 }
 
 /// `[a-z0-9][a-z0-9:_/-]{0,63}`.

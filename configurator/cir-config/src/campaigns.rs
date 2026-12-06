@@ -382,7 +382,7 @@ fn validate_randomization(value: &Value, sources: &[Value], targets: &[Value]) -
             .collect();
         for (key, cap) in caps.iter() {
             let valid_id = (1..=8).contains(&key.len())
-                && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"#_-".contains(&b));
+                && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"#_-!$%&+=~".contains(&b));
             if !valid_id {
                 return Err(Error::profile("Invalid item ID in randomization item caps"));
             }
@@ -466,7 +466,7 @@ fn validate_randomization(value: &Value, sources: &[Value], targets: &[Value]) -
                     names.is_some_and(|names| {
                         names.iter().all(|name| {
                             (1..=8).contains(&name.len())
-                                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"#_-".contains(&b))
+                                && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"#_-!$%&+=~".contains(&b))
                         }) && names.iter().collect::<HashSet<_>>().len() == names.len()
                     })
                 }

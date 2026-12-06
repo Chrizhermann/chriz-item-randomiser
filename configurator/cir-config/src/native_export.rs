@@ -118,7 +118,7 @@ fn script_name(value: Option<&Value>, identity: &str) -> Result<String> {
 
 fn is_resref(name: &str) -> bool {
     (1..=8).contains(&name.len())
-        && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'#' | b'_' | b'-'))
+        && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"#_-!$%&+=~".contains(&byte))
 }
 
 /// `_area`: the upper-case name of an `are:` resource.

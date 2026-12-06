@@ -59,8 +59,8 @@ class PoolRulesUnitTests(unittest.TestCase):
 
         custom = default_pool_rules()
         custom["scroll_min_level"] = 5
-        custom["item_copies"] = {"scrl7f": 2, "wand07": 4}
-        self.assertEqual(validate_pool_rules(custom, selected_items={"scrl7f", "wand07"}), custom)
+        custom["item_copies"] = {"scrl7f": 2, "wand07": 4, "c!bag02": 2}
+        self.assertEqual(validate_pool_rules(custom, selected_items={"scrl7f", "wand07", "c!bag02"}), custom)
 
         bad_cases = [
             "not-a-dict",
@@ -68,7 +68,8 @@ class PoolRulesUnitTests(unittest.TestCase):
             {**rules, "scroll_min_level": 0},
             {**rules, "scroll_min_level": 10},
             {**rules, "scroll_min_level": True},
-            {**rules, "item_copies": {"bad!": 2}},
+            {**rules, "item_copies": {"bad id": 2}},
+            {**rules, "item_copies": {"bad@id": 2}},
             {**rules, "item_copies": {"scrl7f": 0}},
             {**rules, "item_copies": {"scrl7f": 100}},
             {**rules, "categories": {"equipment": rules["categories"]["equipment"]}},

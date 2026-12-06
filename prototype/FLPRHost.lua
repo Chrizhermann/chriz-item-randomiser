@@ -33,7 +33,7 @@ Host.UNSETTLED = { DELIVERY_QUEUE_CONFLICT = true, DELIVERY_EARLY_ITEM = true, D
 
 function Host.new(deps)
     assert(type(deps) == "table" and deps.core and deps.storage)
-    return setmetatable({ deps = deps, status = "waiting", last_tick = nil, deferred = {} }, Host)
+    return setmetatable({ deps = deps, status = "waiting", last_tick = nil, deferred = {}, faulted = {} }, Host)
 end
 
 function Host:destroy()
@@ -46,7 +46,17 @@ function Host:destroy()
     self.guard_monitor, self.container_latch_monitor = nil, nil
     self.last_tick, self.bundle, self.error = nil, nil, nil
     self.deferred = {}
+    self.faulted = {}
     self.status = "waiting"
+end
+
+function Host:_fault_unit(unit, reason)
+    local text = tostring(reason or "HOST_OPERATION_FAILED")
+    if unit ~= nil then
+        self.faulted[unit] = text
+        self.deferred[unit] = nil
+    end
+    if self.deps.report then self.deps.report("fault", text, unit) end
 end
 
 function Host:_disable(reason)
@@ -194,17 +204,21 @@ function Host:_settle_parked(assignments, tick, area)
     local parked = self.deps.core.PHASE.parked
     for _, assignment in ipairs(assignments) do
         local unit, deferral = assignment.unit, self.deferred[assignment.unit]
-        if assignment.delivery_phase == parked and retry_ready(deferral, tick, area) then
+        if assignment.delivery_phase == parked and not self.faulted[unit] and retry_ready(deferral, tick, area) then
             local request = require_result(self.controller:parked_request(unit))
-            local receipt, reason = self.native:settle_parked(request)
-            if receipt then
+            local ok, receipt, reason = pcall(self.native.settle_parked, self.native, request)
+            if not ok then
+                self:_fault_unit(unit, receipt)
+            elseif receipt then
                 self.deferred[unit] = nil
                 require_result(self.controller:confirm_parked(receipt))
                 self:_refresh_parked()
                 return true
+            elseif not Host.DEFERRABLE[reason] then
+                self:_fault_unit(unit, reason)
+            else
+                self.deferred[unit] = make_deferral(reason, tick, area, true)
             end
-            if not Host.DEFERRABLE[reason] then error(reason or "HOST_OPERATION_FAILED", 0) end
-            self.deferred[unit] = make_deferral(reason, tick, area, true)
         end
     end
     return false
@@ -278,22 +292,54 @@ function Host:_step(tick)
         end
     end
     if self.pending then
+        if self.pending.kind == "deliver" then
+            local unit = self.pending.index
+            local ok, receipt, reason = pcall(self.native.observe, self.native, self.pending)
+            if ok and receipt == nil and reason == "DELIVERY_SETTLING" then
+                return
+            end
+            if ok and receipt == nil and Host.UNSETTLED[reason] and self.native.unsettle and
+                self.controller:parkable() then
+                ok, receipt, reason = pcall(self.native.unsettle, self.native, self.pending, reason)
+            end
+            if not ok or not receipt then
+                local err = (not ok and receipt) or reason or "HOST_OPERATION_FAILED"
+                if ok and Host.UNSETTLED[reason] and not self.controller:parkable() then
+                    error(err, 0)
+                end
+                self.native.pending = nil
+                self.pending = nil
+                if self.deps.storage:get(self.deps.core.G.journal) == 2 then
+                    require_result(self.controller:quarantine_delivery())
+                end
+                self:_fault_unit(unit, err)
+                return
+            end
+            if receipt.parked then
+                require_result(self.controller:park(receipt))
+                self:_refresh_parked()
+            else
+                local observed, obs_reason = self.controller:observe(receipt)
+                if not observed then
+                    if obs_reason == "MUTATION_QUARANTINED" then
+                        self.native.pending = nil
+                        self.pending = nil
+                        self:_fault_unit(unit, obs_reason)
+                        return
+                    end
+                    error(obs_reason or "HOST_OPERATION_FAILED", 0)
+                end
+            end
+            self.pending = nil
+            return
+        end
         local receipt, reason = self.native:observe(self.pending)
         if receipt == nil and reason == "DELIVERY_SETTLING" then
             assert(self.pending.kind == "deliver", "UNEXPECTED_SETTLING_SOURCE")
             return
         end
-        if receipt == nil and Host.UNSETTLED[reason] and self.pending.kind == "deliver" and self.native.unsettle and
-            self.controller:parkable() then
-            receipt, reason = self.native:unsettle(self.pending, reason)
-        end
         require_result(receipt, reason)
-        -- The party left the place of its target with the reward on its way,
-        -- or the observation could not tell where it went (Host.UNSETTLED).
-        if receipt.parked then
-            require_result(self.controller:park(receipt))
-            self:_refresh_parked()
-        else require_result(self.controller:observe(receipt)) end
+        require_result(self.controller:observe(receipt))
         self.pending = nil
         return
     end
@@ -375,30 +421,48 @@ function Host:_step(tick)
         -- A parked reward's holder gets no other item of its name meanwhile
         -- (Adapter:set_parked): such a delivery waits as TARGET_PARKED.
         if phase == phases.parked then waiting = true
-        elseif phase ~= phases.confirmed and phase ~= phases.held and phase ~= phases.kept and phase ~= phases.lost then
+        elseif phase ~= phases.confirmed and phase ~= phases.held and phase ~= phases.kept and
+            phase ~= phases.lost and phase ~= phases.quarantined then
             assert(phase == phases.pending, "DELIVERY_NOT_READY")
-            local deferral = self.deferred[assignment.unit]
-            if retry_ready(deferral, tick, area) then
-                local witness, reason = self.native:inspect_target(assignment.target_id, assignment.source_id, assignment.unit)
-                if witness then
-                    self.deferred[assignment.unit] = nil
-                    local command = require_result(self.controller:begin_delivery(assignment.unit, witness))
-                    self.pending = command
-                    require_result(self.native:execute(command))
-                    return
+            if self.faulted[assignment.unit] then
+                waiting = true
+            else
+                local deferral = self.deferred[assignment.unit]
+                if retry_ready(deferral, tick, area) then
+                    local ok, witness, reason = pcall(self.native.inspect_target, self.native,
+                        assignment.target_id, assignment.source_id, assignment.unit)
+                    if ok and witness then
+                        self.deferred[assignment.unit] = nil
+                        local command = require_result(self.controller:begin_delivery(assignment.unit, witness))
+                        self.pending = command
+                        local exec_ok, executed, exec_reason = pcall(self.native.execute, self.native, command)
+                        if not exec_ok or not executed then
+                            local err = (not exec_ok and executed) or exec_reason or "HOST_OPERATION_FAILED"
+                            self.native.pending = nil
+                            self.pending = nil
+                            if self.deps.storage:get(self.deps.core.G.journal) == 2 then
+                                require_result(self.controller:quarantine_delivery())
+                            end
+                            self:_fault_unit(assignment.unit, err)
+                            return
+                        end
+                        return
+                    elseif ok and reason == "TARGET_GONE" then
+                        self.deferred[assignment.unit] = nil
+                        require_result(self.controller:lose_delivery(assignment.unit))
+                        return
+                    elseif ok and Host.DEFERRABLE[reason] then
+                        local target_spec = self.bundle and self.bundle.fixture and self.bundle.fixture.targets and
+                            self.bundle.fixture.targets[assignment.target_id]
+                        local deferral_area = (not (target_spec and target_spec.handover ~= nil)) and area or nil
+                        self.deferred[assignment.unit] = make_deferral(reason, tick, deferral_area, false)
+                    else
+                        local err = (not ok and witness) or reason or "HOST_OPERATION_FAILED"
+                        self:_fault_unit(assignment.unit, err)
+                    end
                 end
-                if reason == "TARGET_GONE" then
-                    self.deferred[assignment.unit] = nil
-                    require_result(self.controller:lose_delivery(assignment.unit))
-                    return
-                end
-                if not Host.DEFERRABLE[reason] then error(reason or "HOST_OPERATION_FAILED", 0) end
-                local target_spec = self.bundle and self.bundle.fixture and self.bundle.fixture.targets and
-                    self.bundle.fixture.targets[assignment.target_id]
-                local deferral_area = (not (target_spec and target_spec.handover ~= nil)) and area or nil
-                self.deferred[assignment.unit] = make_deferral(reason, tick, deferral_area, false)
+                waiting = true
             end
-            waiting = true
         end
     end
     -- Deferred rewards keep the campaign running; nothing is placed elsewhere.
@@ -426,13 +490,17 @@ function Host:poll()
 end
 
 function Host:inspect()
-    local result = { status = self.status, error = self.error, tick = self.last_tick, deferred = {},
+    local result = { status = self.status, error = self.error, tick = self.last_tick, deferred = {}, faulted = {},
         source_guard_monitor = self.guard_monitor == true,
         container_latch_monitor = self.container_latch_monitor == true }
     for unit, deferral in pairs(self.deferred) do
         result.deferred[#result.deferred + 1] = { unit = unit, reason = deferral.reason, retry = deferral.retry }
     end
     table.sort(result.deferred, function(a, b) return a.unit < b.unit end)
+    for unit, reason in pairs(self.faulted) do
+        result.faulted[#result.faulted + 1] = { unit = unit, reason = reason }
+    end
+    table.sort(result.faulted, function(a, b) return a.unit < b.unit end)
     if self.controller and self.controller.manifest then
         result.revision = self.controller.manifest.revision
         result.seed = self.deps.storage:get(self.deps.core.G.seed)

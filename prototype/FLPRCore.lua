@@ -165,7 +165,7 @@ local function validate(manifest)
                 end
                 for _, variant in ipairs(rule.reward_variants) do
                     if type(variant) ~= "string" or #variant < 1 or #variant > 8 or
-                        variant:find("[^a-z0-9#_%-]") then return nil, "REWARD_VARIANTS_INVALID" end
+                        variant:find("[^a-z0-9#_%-!$%%&+=~]") then return nil, "REWARD_VARIANTS_INVALID" end
                 end
             end
             required[rule.tier] = (required[rule.tier] or 0) + source.quantity
@@ -979,6 +979,22 @@ function Controller:forfeit_settle()
     for index = 1, #self.shape.units do
         if self:_phase("d", index) == Core.PHASE.parked then self:_set(name("b", index), 0) end
     end
+end
+
+-- Aborts an in-flight delivery journal for a single faulted unit without
+-- risking duplicate item creation or disturbing unrelated units.
+function Controller:quarantine_delivery()
+    if not self:_active() then return nil, "INACTIVE" end
+    if self:_get(G.journal) ~= 2 then return nil, "NO_PENDING_DELIVERY" end
+    local index = self:_get(G.index)
+    if not integer(index, 1, #self.shape.units) then return nil, "INDEX_INVALID" end
+    if self:_phase("d", index) ~= Core.PHASE.in_flight then return nil, "JOURNAL_INVALID" end
+    self:_set(G.settle, 0)
+    self:_set(name("b", index), 0)
+    if self:_get(name("n", index)) ~= 0 then self:_set(name("n", index), 0) end
+    self:_set_phase("d", index, Core.PHASE.quarantined)
+    self:_set(G.journal, 0)
+    return index
 end
 
 -- A parked reward is to be settled by an observation only: the request never

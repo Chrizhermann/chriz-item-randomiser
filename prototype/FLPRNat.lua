@@ -57,7 +57,11 @@ local function guarded(endpoint)
 end
 local function resref(value)
     return type(value) == "string" and #value >= 1 and #value <= 8 and
-        not value:find("[^A-Za-z0-9#_-]") and value:lower() or nil
+        not value:find("[^A-Za-z0-9#_%-!$%%&+=~]") and value:lower() or nil
+end
+local function opaque_resref(value)
+    return type(value) == "string" and #value >= 1 and #value <= 8 and
+        not value:find("[^\32-\126]") and value:lower() or nil
 end
 local function text(field)
     if not field or type(field.get) ~= "function" then return nil end
@@ -694,10 +698,15 @@ function Adapter:_resolve(endpoint, kind, visible_area, observing, peek)
 end
 
 function Adapter:_item(item, slot)
+    local raw_flags = item.m_flags
+    if type(raw_flags) == "number" and raw_flags == math.floor(raw_flags) and
+        raw_flags >= -2147483648 and raw_flags < 0 then
+        raw_flags = raw_flags + 4294967296
+    end
     local signature = { resref = text(item.cResRef), charges = {
         item.m_useCount1, item.m_useCount2, item.m_useCount3 },
-        expiration = item.m_wear, flags = item.m_flags }
-    assert(resref(signature.resref) and integer(signature.expiration, 0, 65535) and
+        expiration = item.m_wear, flags = raw_flags }
+    assert(opaque_resref(signature.resref) and integer(signature.expiration, 0, 65535) and
         integer(signature.flags, 0, 4294967295), "NATIVE_ITEM_PAYLOAD_INVALID")
     for index = 1, 3 do
         assert(integer(signature.charges[index], 0, 65535), "NATIVE_ITEM_CHARGE_INVALID")

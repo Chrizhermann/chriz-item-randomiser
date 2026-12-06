@@ -5,7 +5,7 @@ FLPR = FLPR or {}
 local root = FLPR
 if root.Held then root.Held:destroy(); root.Held = nil end
 if root.Host then root.Host:destroy() end
-root.Disabled, root.Host, root.NewGameIntent = "INITIALIZING", nil, nil
+root.Disabled, root.Host, root.NewGameIntent, root.ReportedSpellError = "INITIALIZING", nil, nil, nil
 root.SeedSerial = root.SeedSerial or 0
 -- Applied configurations, kept campaign revisions and pristine resource copies.
 local DATA = "randomiser-campaigns/"
@@ -150,14 +150,14 @@ local ok, failure = pcall(function()
                 for _ in pairs(resources) do count=count+1 end
                 assert(count==#resources,"SOURCE_GATE_SUPERSEDED_INVALID")
                 for _,resource in ipairs(resources) do
-                    local kind=type(resource)=="string" and resource:match('^(%a+):[a-z0-9_#%-]+$')
+                    local kind=type(resource)=="string" and resource:match('^(%a+):[a-z0-9_#%-!$%%&+=~]+$')
                     assert(kind=='dlg' or kind=='bcs',"SOURCE_GATE_SUPERSEDED_INVALID")
                 end
             end
         end
         -- An area's shared pristine copy, as the export wrote it.
         local function pristine_area(area,resource_hash)
-            assert(type(area)=='string' and #area>=1 and #area<=8 and not area:find('[^A-Za-z0-9#_%-]'),
+            assert(type(area)=='string' and #area>=1 and #area<=8 and not area:find('[^A-Za-z0-9#_%-!$%%&+=~]'),
                 'SOURCE_GATE_AREA_INVALID')
             area=area:upper()
             if not pristine[area] then
@@ -173,7 +173,7 @@ local ok, failure = pcall(function()
             if superseded[revision] then
                 local versions={};pristine.superseded[revision]=versions
                 for _,resource in ipairs(superseded[revision]) do
-                    local kind,name=resource:match('^(%a+):([a-z0-9_#%-]+)$')
+                    local kind,name=resource:match('^(%a+):([a-z0-9_#%-!$%%&+=~]+)$')
                     local file=assert(io.open(DATA..name:upper()..'.applied.'..kind,'rb'),'SOURCE_GATE_SCRIPT_MISSING')
                     versions[resource]=file:read('*a');assert(file:close())
                 end
@@ -243,7 +243,7 @@ local ok, failure = pcall(function()
                     local resource=endpoint.resource
                     if endpoint.adapter_id=='original-quest-v1' and type(resource)=='string' and
                         not pristine.extended[resource] then
-                        local name=assert(resource:match('^bcs:([a-z0-9_#%-]+)$'),'SOURCE_GATE_SCRIPT_KIND_INVALID')
+                        local name=assert(resource:match('^bcs:([a-z0-9_#%-!$%%&+=~]+)$'),'SOURCE_GATE_SCRIPT_KIND_INVALID')
                         local versions={}
                         for _,kind in ipairs({'installed','applied'}) do
                             local copy=io.open(DATA..name:upper()..'.'..kind..'.bcs','rb')
@@ -266,7 +266,7 @@ local ok, failure = pcall(function()
                 elseif endpoint.kind=='guarded-store' then
                     local store=endpoint.store
                     assert(type(store)=='string' and #store>=1 and #store<=8 and
-                        not store:find('[^A-Za-z0-9#_%-]'),'SOURCE_GATE_STORE_INVALID')
+                        not store:find('[^A-Za-z0-9#_%-!$%%&+=~]'),'SOURCE_GATE_STORE_INVALID')
                     local source_index
                     for index,source in ipairs(guarded.manifest.sources) do
                         if source.id==id then source_index=index end
@@ -310,7 +310,7 @@ local ok, failure = pcall(function()
             for number,copy in ipairs(duplicates or {}) do
                 local kind,name
                 if type(copy)=='table' and type(copy.resource)=='string' then
-                    kind,name=copy.resource:match('^(%a+):([a-z0-9#_%-]+)$')
+                    kind,name=copy.resource:match('^(%a+):([a-z0-9#_%-!$%%&+=~]+)$')
                 end
                 assert(kind=='are' or kind=='cre' or kind=='sto','SOURCE_GATE_DUPLICATE_INVALID')
                 if kind=='are' then
@@ -404,10 +404,12 @@ local ok, failure = pcall(function()
             return area and area.m_resref:get():lower() or nil
         end,
         tick = function() return EngineGlobals.g_pBaldurChitin.m_pObjectGame.m_worldTime.m_gameTime end,
-        report = function(status, reason)
+        report = function(status, reason, unit)
             if status == "complete" then
                 storage:set("flpr_done", 1)
                 assert(storage:get("flpr_done") == 1, "COMPLETION_MARKER_WRITE_FAILED")
+            elseif status == "fault" then
+                record("unit " .. tostring(unit or "?"), reason)
             else
                 record("campaign", reason)
                 -- A failed capture was undone (state 0); AcceptCharacter asks the player.
@@ -439,8 +441,7 @@ local ok, failure = pcall(function()
                 assert(host.controller:assignments()),Core.PHASE)
         end)
         if not success then
-            root.Disabled='CAMPAIGN_INVENTORY_TRANSFER_FAILED:'..tostring(result)
-            host:_disable(root.Disabled)
+            record("transfer", tostring(result))
             return -1
         end
         return result
@@ -465,8 +466,7 @@ local ok, failure = pcall(function()
             if reason and not owed then record('handover',reason) end
         end)
         if not success then
-            root.Disabled='CAMPAIGN_HANDOVER_FAILED:'..tostring(failure)
-            if root.Host then pcall(root.Host._disable,root.Host,root.Disabled) end
+            record("handover", tostring(failure))
         end
         return true
     end
@@ -485,8 +485,7 @@ local ok, failure = pcall(function()
             if reason then record('mark',reason) end
         end)
         if not success then
-            root.Disabled='CAMPAIGN_MARK_FAILED:'..tostring(failure)
-            if root.Host then pcall(root.Host._disable,root.Host,root.Disabled) end
+            record("mark", tostring(failure))
         end
         return true
     end
@@ -499,9 +498,9 @@ end
 
 function root.Poll()
     if is_multiplayer_client() then return "" end
-    if root.Spell and root.Spell.last_error and root.Host and not root.Disabled then
-        root.Disabled='CAMPAIGN_SPELL_CALLBACK_FAILED:'..root.Spell.last_error
-        root.Host:_disable(root.Disabled)
+    if root.Spell and root.Spell.last_error and root.ReportedSpellError ~= root.Spell.last_error then
+        root.ReportedSpellError = root.Spell.last_error
+        record("spell", root.Spell.last_error)
     end
     if root.Disabled then warn_stopped()
     elseif root.Host then root.Host:poll() end
@@ -521,7 +520,7 @@ end
 -- Leaves no trace of an attempted capture, so the engine starts this new
 -- adventure unrandomised.
 local function forget_new_game()
-    root.NewGameIntent, root.Announce, root.Warned = nil, nil, nil
+    root.NewGameIntent, root.Announce, root.Warned, root.ReportedSpellError = nil, nil, nil, nil
     if root.Held then root.Held:destroy(); root.Held = nil end
     if root.Host then root.Host:destroy() end
     if root.SourceGate then root.SourceGate:reset() end
@@ -791,7 +790,7 @@ root.OnDestroyed = function()
     else
         root.NewGameIntent = nil
     end
-    root.Warned = nil
+    root.Warned, root.ReportedSpellError = nil, nil
     if root.Held then root.Held:destroy(); root.Held = nil end
     if root.Host then root.Host:destroy() end
 end

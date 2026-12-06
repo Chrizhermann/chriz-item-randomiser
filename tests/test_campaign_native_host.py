@@ -145,7 +145,7 @@ local function setup(Core,Host)
         next=function() f.next_calls=f.next_calls+1; return f.bundles[f.next_revision] end,
         seed=function() f.seeds=f.seeds+1; return 1000+f.seeds end,
         native=f.make_native,world=function() return f.world end,tick=function() return f.tick end,
-        report=function(status,reason) f.reports[#f.reports+1]={status,reason} end}
+        report=function(status,reason,unit) f.reports[#f.reports+1]={status,reason,unit} end}
     f.host=Host.new(f.deps)
     function f:poll(tick) self.tick=tick or self.tick+1; self.host:poll() end
     function f:capture() self.values.FLPR_FRESH=1; return self.host:capture_new("confirmed-character-accept") end
@@ -301,11 +301,31 @@ function cases.one_unavailable_target_defers_only_its_own_reward(Core,Host)
     f.unavailable_targets=nil; f:poll(f.tick+Host.DEFER_TICKS); f:finish()
     assert(#f.events==6)
 end
-function cases.unexpected_target_failure_still_disables_before_journal(Core,Host)
-    local f=setup(Core,Host); assert(f:capture()); f.unavailable="TARGET_NOT_FIXTURE_GROUND_PILE"
-    for i=1,8 do f:poll() end
-    assert(f.host.status=="disabled" and f.host.error=="TARGET_NOT_FIXTURE_GROUND_PILE")
-    assert(#f.events==3 and f.values.flpr_jkind==0)
+function cases.unexpected_target_failure_faults_only_that_unit_and_keeps_running(Core,Host)
+    local f=setup(Core,Host); assert(f:capture())
+    f.unavailable_targets={["are:bg2600/container/5"]="TARGET_NOT_FIXTURE_GROUND_PILE"}
+    for i=1,12 do f:poll() end
+    assert(f.host.status=="running" and #f.events==5 and f.values.flpr_jkind==0)
+    local faulted=f.host:inspect().faulted
+    assert(#faulted==1 and faulted[1].reason=="TARGET_NOT_FIXTURE_GROUND_PILE")
+    assert(#f.reports==1 and f.reports[1][1]=="fault" and f.reports[1][2]=="TARGET_NOT_FIXTURE_GROUND_PILE" and
+        f.reports[1][3]==faulted[1].unit)
+end
+function cases.delivery_execute_and_observe_failures_quarantine_unit_and_keep_running(Core,Host)
+    local f=setup(Core,Host); assert(f:capture())
+    for i=1,7 do f:poll() end
+    assert(#f.events==3)
+    f.fail_execute=true; f:poll()
+    assert(f.host.status=="running" and f.values.flpr_jkind==0)
+    assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.quarantined)
+    f.fail_execute=nil; f:poll(); assert(#f.events==5 and f.host.pending~=nil)
+    f.fail_observe=true; f:poll()
+    assert(f.host.status=="running" and f.values.flpr_jkind==0)
+    assert(f.host:inspect().assignments[2].delivery_phase==Core.PHASE.quarantined)
+    f.fail_observe=nil; f:finish()
+    assert(#f.events==6 and f.host:inspect().assignments[3].delivery_phase==Core.PHASE.confirmed)
+    f.host:destroy(); f:poll(); f:poll()
+    assert(f.host.status=="complete" and #f.events==6)
 end
 -- Without values written by an earlier part of the capture, a failed capture
 -- would leave a half-captured campaign the next New Game cannot repair.
@@ -352,12 +372,24 @@ function cases.held_quest_rewards_complete_and_never_redeliver_after_restore(Cor
     f.host:destroy(); f:poll(1); f:poll(2)
     assert(f.host.status=="complete" and #f.events==6)
 end
-function cases.held_receipt_for_non_creature_target_is_quarantined_and_stops(Core,Host)
+function cases.held_receipt_for_non_creature_target_quarantines_only_that_unit(Core,Host)
     local f=setup(Core,Host); f.held=true; assert(f:capture())
-    for i=1,10 do f:poll() end
-    assert(f.host.status=="disabled" and f.host.error=="MUTATION_QUARANTINED" and #f.events==4)
-    -- Deliveries run in unit order, so the first unit carries the quarantine.
+    for i=1,8 do f:poll() end
+    assert(#f.events==4 and f.values.flpr_jkind==2)
+    f:poll()
+    -- Deliveries run in unit order, so unit 1 carries the quarantine while the host stays running.
+    assert(f.host.status=="running" and f.values.flpr_jkind==0)
     assert(f.host:inspect().assignments[1].delivery_phase==Core.PHASE.quarantined)
+    local faulted=f.host:inspect().faulted
+    assert(#faulted==1 and faulted[1].unit==1 and faulted[1].reason=="MUTATION_QUARANTINED")
+    assert(#f.reports==1 and f.reports[1][1]=="fault" and f.reports[1][2]=="MUTATION_QUARANTINED" and
+        f.reports[1][3]==1)
+    f.held=nil; f:finish()
+    assert(#f.events==6)
+    assert(f.host:inspect().assignments[2].delivery_phase==Core.PHASE.confirmed)
+    assert(f.host:inspect().assignments[3].delivery_phase==Core.PHASE.confirmed)
+    f.host:destroy(); f:poll(); f:poll()
+    assert(f.host.status=="complete" and #f.events==6)
 end
 
 -- A vanished or lost reward transitions its assignment to Core.PHASE.lost and
@@ -475,7 +507,10 @@ function cases.parked_reward_waits_for_its_place_like_a_delivery(Core,Host)
     assert(f.settles==1 and #f.events==6 and f.host.status=="running")
     f:poll(f.tick+Host.DEFER_TICKS); assert(f.settles==2)
     f.settle_result="TARGET_NOT_FIXTURE_GROUND_PILE"; f:poll(f.tick+Host.DEFER_TICKS)
-    assert(f.host.status=="disabled" and f.host.error=="TARGET_NOT_FIXTURE_GROUND_PILE")
+    assert(f.host.status=="running")
+    local faulted=f.host:inspect().faulted
+    assert(#faulted==1 and faulted[1].unit==1 and faulted[1].reason=="TARGET_NOT_FIXTURE_GROUND_PILE")
+    assert(#f.reports==1 and f.reports[1][1]=="fault" and f.reports[1][2]=="TARGET_NOT_FIXTURE_GROUND_PILE")
 end
 function cases.reward_begun_without_counts_still_stops_when_the_party_leaves(Core,Host)
     local f=setup(Core,Host); delivery_parked(f)
@@ -501,10 +536,10 @@ function cases.stopped_host_forfeits_the_counts_of_its_parked_rewards(Core,Host)
     local f=setup(Core,Host); f.settle=5; f.settle_result="AREA_UNAVAILABLE"; delivery_parked(f)
     local before=copy(f.values)
     assert(before.flpr_b0001==5)
-    f.fail_observe=true
-    for i=1,6 do f:poll() end
-    assert(f.host.status=="disabled" and f.host.error=="NATIVE_OBSERVATION_FAILED" and f.values.flpr_b0001==0)
-    f.fail_observe=nil; f.host:destroy(); f:poll(); f:poll()
+    f.deps.area=function() error("HOST_WORLD_STOP",0) end
+    f:poll()
+    assert(f.host.status=="disabled" and f.host.error=="HOST_WORLD_STOP" and f.values.flpr_b0001==0)
+    f.deps.area=nil; f.host:destroy(); f:poll(); f:poll()
     assert(f.host.status=="disabled" and f.host.error=="PARKED_EVIDENCE_INVALID")
     f.values=before; f.host:destroy(); f:poll(); f:poll()
     assert(f.host.status=="running" and f.values.flpr_b0001==5)
@@ -513,9 +548,10 @@ end
 function cases.stopped_host_never_settles_its_reward_on_its_way_from_a_later_save(Core,Host)
     local f=setup(Core,Host); f.settle=5; assert(f:capture())
     for i=1,8 do f:poll() end
-    f.fail_observe=true; f:poll()
+    f.deps.area=function() error("HOST_WORLD_STOP",0) end
+    f:poll()
     assert(f.host.status=="disabled" and f.values.flpr_jsettle==0 and f.values.flpr_jkind==2)
-    f.fail_observe=nil; f.host:destroy(); f:poll(); f:poll()
+    f.deps.area=nil; f.host:destroy(); f:poll(); f:poll()
     assert(f.host.status=="disabled" and f.host.error=="PENDING_RELOAD_UNPROVEN" and #f.events==4)
 end
 local function bootstrap(Core,Host,Globals,text,options)

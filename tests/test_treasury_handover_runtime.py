@@ -732,20 +732,17 @@ assert(FLPR_Handover(speaker,6)==true and recorded[1]=='handover: HANDOVER_ITEM_
 -- A BG1 row passes its campaign (1).
 expected='original-target:bg1:mode2:target:16';result={1}
 assert(FLPR_Handover(speaker,16,1)==true)
--- A failure stops the campaign; the king still pays.
+-- A failure is recorded without stopping CIR; the king still pays.
 expected='original-target:bg2:mode2:target:6';result={fail=true}
-assert(FLPR_Handover(speaker,6)==true and root.Disabled:find('CAMPAIGN_HANDOVER_FAILED',1,true))
-assert(disabled==root.Disabled and root.Host.status=='disabled')
+assert(FLPR_Handover(speaker,6)==true and #recorded==2 and recorded[2]:find('handover: ',1,true) and recorded[2]:find('BROKEN',1,true))
+assert(root.Disabled==nil and disabled==nil and root.Host.status=='running')
+-- Still running: subsequent handovers work normally.
 result={1};root.LastHandover=nil
-assert(FLPR_Handover(speaker,6)==true and root.LastHandover==nil)
--- Even a failing stop leaves the reply.
-root.Disabled=nil;root.Host.status='running';result={fail=true}
-root.Host._disable=function() error('ALSO_BROKEN') end
-assert(FLPR_Handover(speaker,6)==true and root.Disabled)
-state=function() error('NO_STORAGE') end
+assert(FLPR_Handover(speaker,6)==true and root.LastHandover.count==1)
+-- Even a storage error leaves the reply true and does not disable CIR.
 storage.get=function() error('NO_STORAGE') end
-root.Disabled=nil
-assert(FLPR_Handover(speaker,6)==true and root.Disabled:find('NO_STORAGE',1,true))
+assert(FLPR_Handover(speaker,6)==true and #recorded==3 and recorded[3]:find('NO_STORAGE',1,true))
+assert(root.Disabled==nil)
 '''
 
 

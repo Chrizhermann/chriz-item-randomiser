@@ -65,7 +65,7 @@ fn is_resref(text: &str) -> bool {
     (1..=8).contains(&text.len())
         && text
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"#_-".contains(&byte))
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"#_-!$%&+=~".contains(&byte))
 }
 
 fn safe_selector(prefix: &str, item: &str) -> String {

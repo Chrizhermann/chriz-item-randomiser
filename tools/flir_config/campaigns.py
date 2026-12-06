@@ -262,7 +262,7 @@ def _validate_randomization(value: object, sources: list[dict], targets: list[di
         if not isinstance(caps, dict) or not caps:
             raise ProfileError("Randomization item caps must map selected items to counts")
         for key, cap in caps.items():
-            if not isinstance(key, str) or re.fullmatch(r"[a-z0-9#_-]{1,8}", key) is None:
+            if not isinstance(key, str) or re.fullmatch(r"[a-z0-9#_!$%&+=~-]{1,8}", key) is None:
                 raise ProfileError("Invalid item ID in randomization item caps")
             if key not in source_items:
                 raise ProfileError("Randomization item cap must name a selected source item")
@@ -318,7 +318,7 @@ def _validate_randomization(value: object, sources: list[dict], targets: list[di
             variants = details["reward_variants"]
             if (not isinstance(variants, list) or not 1 <= len(variants) <= MAX_REWARD_UNITS
                     or any(not isinstance(item, str) or
-                           re.fullmatch(r"[a-z0-9#_-]{1,8}", item) is None for item in variants)
+                           re.fullmatch(r"[a-z0-9#_!$%&+=~-]{1,8}", item) is None for item in variants)
                     or len(set(variants)) != len(variants)):
                 raise ProfileError("Invalid randomization reward variants")
         name = tier(details["tier"])

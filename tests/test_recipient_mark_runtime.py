@@ -185,20 +185,17 @@ assert(FLPR_Mark(speaker,'FLPR_RA_EGGDEALIO')==true and calls==1 and #recorded==
 -- No one to mark: recorded, the reply still shows.
 result={'MARK_PAYEE_MISSING'}
 assert(FLPR_Mark(speaker,'FLPR_RA_EGGDEALIO')==true and recorded[1]=='mark: MARK_PAYEE_MISSING')
--- A failure stops the campaign; she still takes the eggs.
+-- A failure is recorded without stopping CIR; she still takes the eggs.
 result={fail=true}
-assert(FLPR_Mark(speaker,'FLPR_RA_EGGDEALIO')==true and root.Disabled:find('CAMPAIGN_MARK_FAILED',1,true))
-assert(disabled==root.Disabled and root.Host.status=='disabled')
--- Stopped: nothing more is marked.
+assert(FLPR_Mark(speaker,'FLPR_RA_EGGDEALIO')==true and #recorded==2 and recorded[2]:find('mark: ',1,true) and recorded[2]:find('BROKEN',1,true))
+assert(root.Disabled==nil and disabled==nil and root.Host.status=='running')
+-- Still running: later marks continue to run normally.
 result={}
-assert(FLPR_Mark(speaker,'FLPR_RA_EGGDEALIO')==true and calls==3)
--- Even a failing stop leaves the reply.
-root.Disabled=nil;root.Host.status='running';result={fail=true}
-root.Host._disable=function() error('ALSO_BROKEN') end
-assert(FLPR_Mark(speaker,'FLPR_RA_EGGDEALIO')==true and root.Disabled)
+assert(FLPR_Mark(speaker,'FLPR_RA_EGGDEALIO')==true and calls==4)
+-- Even a storage error is recorded without blocking the reply or disabling CIR.
 storage.get=function() error('NO_STORAGE') end
-root.Disabled=nil
-assert(FLPR_Mark(speaker,'FLPR_RA_EGGDEALIO')==true and root.Disabled:find('NO_STORAGE',1,true))
+assert(FLPR_Mark(speaker,'FLPR_RA_EGGDEALIO')==true and #recorded==3 and recorded[3]:find('NO_STORAGE',1,true))
+assert(root.Disabled==nil)
 '''
 
 

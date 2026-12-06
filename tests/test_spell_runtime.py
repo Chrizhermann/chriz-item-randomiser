@@ -198,8 +198,12 @@ function cases.key_bootstrap_loads_spell_once_reads_spl_and_surfaces_error(Core,
     assert(installs==1 and opened==2 and FLPR.Spell==service)
     service.last_error='callback failed'
     FLPR.Poll()
-    assert(FLPR.Host.status=='disabled' and FLPR.Disabled=='CAMPAIGN_SPELL_CALLBACK_FAILED:callback failed')
-    assert(f.error_file:find('campaign: CAMPAIGN_SPELL_CALLBACK_FAILED:callback failed',1,true))
+    assert(FLPR.Host.status~='disabled' and FLPR.Disabled==nil)
+    assert(f.error_file:find('spell: callback failed',1,true))
+    -- Repeating the same error does not overwrite last-error.txt until the error changes.
+    f.error_file=nil
+    FLPR.Poll()
+    assert(f.error_file==nil and FLPR.Host.status~='disabled' and FLPR.Disabled==nil)
 end
 '''
 

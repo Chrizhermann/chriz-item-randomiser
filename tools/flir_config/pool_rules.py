@@ -28,7 +28,7 @@ DEFAULT_POOL_RULES = {
     "scroll_min_level": 1,
     "item_copies": {},
 }
-_RESREF = re.compile(r"^[a-z0-9#_-]{1,8}$")
+_RESREF = re.compile(r"^[a-z0-9#_!$%&+=~-]{1,8}$")
 _SAFE_PART = re.compile(r"[^a-z0-9_/-]")
 
 

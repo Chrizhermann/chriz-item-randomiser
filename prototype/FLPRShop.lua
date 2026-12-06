@@ -30,7 +30,7 @@ local restore = [[
 
 local function write_ref(api, address, ref)
     ref = ref:upper()
-    assert(#ref >= 1 and #ref <= 8 and not ref:find('[^A-Z0-9#_%-]'), 'SHOP_RESREF_INVALID')
+    assert(#ref >= 1 and #ref <= 8 and not ref:find('[^A-Z0-9#_%-!$%%&+=~]'), 'SHOP_RESREF_INVALID')
     for i=1,8 do api.EEex_Write8(address+i-1, ref:byte(i) or 0) end
 end
 

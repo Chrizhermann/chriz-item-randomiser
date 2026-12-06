@@ -2402,6 +2402,32 @@ function cases.a_parked_reward_blocks_only_its_own_member_of_a_group(N)
     local x, e = a:inspect_target(f.target_id, f.source_ids[1], 1); fail(x, e, "TARGET_PARKED")
     assert(a:inspect_target(f.target_id, f.source_ids[1], unit) and a.reservations[identity].owner.id ~= drawn)
 end
+-- Baeloth (Varci's marked recipient) carrying Tweaks Anthology's '!' mod bags
+-- (cdtweaks #1080: C!AMMO, C!BAG04, C!BAG02) and items with signed 32-bit negative
+-- m_flags must not fail inspection, and rewards with modded '!' resrefs deliver cleanly.
+function cases.party_recipient_carrying_bang_bags_and_signed_flags_receives_varci_reward(N)
+    local f, a = marked_world(N, true)
+    f.creature.slots[26] = f.item("C!AMMO", 801)
+    f.creature.slots[28] = f.item("C!BAG04", 802, -2147483647)
+    f.creature.slots[33] = f.item("C!BAG02", 803)
+    f.fixture.sources[f.source_ids[1]].payload = {resref="c!rek01", charges={0, 0, 0}, expiration=0, flags=1}
+    f.source1.slots[21] = f.item("c!rek01", 301)
+    a = N.new(f.api, f.fixture)
+    f.adapter = a
+    local command = witnessed_start(f)
+    f.update(); f.boundary()
+    local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+    f.boundary(); local receipt = assert(a:observe(command))
+    assert(receipt.holder == "party" and receipt.lootable == 1)
+    assert(f.creature.slots[18].cResRef:get() == "C!REK01")
+    -- Recovering M_FLPR-less signed-bit normalization on read: bit 31 preserved as unsigned.
+    local read = a:_items( {object = f.creature}, true )
+    local bag04
+    for _, entry in ipairs(read) do
+        if entry.payload.resref == "c!bag04" then bag04 = entry end
+    end
+    assert(bag04 and bag04.payload.flags == 2147483649)
+end
 return cases
 '''
 

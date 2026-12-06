@@ -105,7 +105,7 @@ end
 -- flags or expiry another mod gave it stay as they are.
 local function payload(value,copy)
     if type(value)~='table' or type(value.resref)~='string' or #value.resref<1 or #value.resref>8 or
-        value.resref:find('[^a-z0-9#_%-]') or not integer(value.expiration,0,copy and 65535 or 0) or
+        value.resref:find('[^a-z0-9#_%-!$%%&+=~]') or not integer(value.expiration,0,copy and 65535 or 0) or
         not integer(value.flags,0,4294967295) or not copy and value.flags%16>=8 or
         type(value.charges)~='table' then return false end
     for i=1,3 do if not integer(value.charges[i],0,65535) then return false end end
@@ -176,7 +176,7 @@ local function validate(bundle,id)
                 record=spec.record_index,quantity=spec.quantity,reward_quantity=spec.quantity,
                 payload=spec.payload,stock_option=true}
         end
-        local store,record=id:match('^sto:([a-z0-9#_%-]+)/item/(%d+)$')
+        local store,record=id:match('^sto:([a-z0-9#_%-!$%%&+=~]+)/item/(%d+)$')
         record=tonumber(record)
         assert(index and store and #store<=8 and integer(record,0,2147483646) and
             hash(selected.resource_sha256) and integer(selected.quantity,1,2147483647),
@@ -196,7 +196,7 @@ local function validate(bundle,id)
     if endpoint and endpoint.kind=='guarded-creature' then
         local index,selected
         for i,source in ipairs(m.sources) do if source.id==id then index,selected=i,source end end
-        local area,actor=endpoint.actor_owner:match('^are:([a-z0-9#_%-]+)/actor/(%d+)$')
+        local area,actor=endpoint.actor_owner:match('^are:([a-z0-9#_%-!$%%&+=~]+)/actor/(%d+)$')
         actor=tonumber(actor)
         assert(index and selected.quantity==1 and hash(selected.resource_sha256) and area and
             #area<=8 and integer(actor,0,65534) and endpoint.actor_index==actor and
@@ -218,11 +218,11 @@ local function validate(bundle,id)
             ((slot>=21 and slot<=36) or replacement) and
             (not replacement or replacement=='blank' or
              (type(replacement)=='string' and #replacement>=1 and #replacement<=8 and
-              not replacement:find('[^a-z0-9#_%-]') and replacement~=endpoint.payload.resref and
+              not replacement:find('[^a-z0-9#_%-!$%%&+=~]') and replacement~=endpoint.payload.resref and
               hash(selected.replacement.resource_sha256) and
               f.resource_hashes[replacement:upper()..'.ITM']==selected.replacement.resource_sha256)),
             'CAMPAIGN_GATE_REPLACEMENT_INVALID')
-        local kind,name=source.resource:match('^(%a+):([a-z0-9#_%-]+)$')
+        local kind,name=source.resource:match('^(%a+):([a-z0-9#_%-!$%%&+=~]+)$')
         assert(kind and f.resource_hashes[name:upper()..'.'..kind:upper()]==selected.resource_sha256 and
             hash(f.resource_hashes[area:upper()..'.ARE']), 'CAMPAIGN_GATE_BINDING_INVALID')
         return m.revision,index,selected.resource_sha256,{id=id,kind='creature',area=area,actor=actor,
@@ -230,7 +230,7 @@ local function validate(bundle,id)
             creature_resource=source.resource,payload=endpoint.payload,replacement=replacement,
             area_hash=f.resource_hashes[area:upper()..'.ARE']}
     end
-    local area,container,record=id:match('^are:([a-z0-9#_%-]+)/container/(%d+)/item/(%d+)$')
+    local area,container,record=id:match('^are:([a-z0-9#_%-!$%%&+=~]+)/container/(%d+)/item/(%d+)$')
     container,record=tonumber(container),tonumber(record)
     assert(area and #area<=8 and integer(container,0,65534) and integer(record,0,2147483646),
         'CAMPAIGN_GATE_SOURCE_INVALID')
@@ -818,7 +818,7 @@ local function copy_binding(bundle,number)
     local index,source
     for i,candidate in ipairs(m.sources) do if candidate.id==entry.source_id then index,source=i,candidate end end
     local kind,name
-    if type(entry.resource)=='string' then kind,name=entry.resource:match('^(%a+):([a-z0-9#_%-]+)$') end
+    if type(entry.resource)=='string' then kind,name=entry.resource:match('^(%a+):([a-z0-9#_%-!$%%&+=~]+)$') end
     local stock=entry.stock
     assert(bound and index and kind and #name<=8 and listed(row.resource,entry.resource) and
         bound.resource==entry.resource and bound.resource_sha256==entry.resource_sha256 and

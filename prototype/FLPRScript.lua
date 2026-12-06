@@ -62,7 +62,7 @@ function Script.new(api,bundle,id,expected,extended,superseded)
         local campaign,row=route:match('^original%-source:(bg[12]):mode2:item:([0-9]+)$')
         local resource=source and source.record and source.record.resource
         local extension,name
-        if type(resource)=='string' then extension,name=resource:match('^(%a+):([a-z0-9_#%-]+)$') end
+        if type(resource)=='string' then extension,name=resource:match('^(%a+):([a-z0-9_#%-!$%%&+=~]+)$') end
         if row and (extension=='bcs' or extension=='dlg') and name then
             local suffix=(campaign=='bg1' and 'B1_' or 'M2_')..row
             spec={quest=name,resource=resource,extension=extension:upper(),adapter='mode2-reward-v1',
@@ -94,7 +94,7 @@ function Script.new(api,bundle,id,expected,extended,superseded)
     assert(type(resources)=='table' and #resources>0,'CAMPAIGN_SCRIPT_BINDING_INVALID')
     local primary=false
     for _,resource in ipairs(resources) do
-        local extension,name=resource:match('^(%a+):([a-z0-9_#%-]+)$')
+        local extension,name=resource:match('^(%a+):([a-z0-9_#%-!$%%&+=~]+)$')
         assert(name and #name<=8 and (extension=='dlg' or extension=='bcs' or extension=='spl'),
             'CAMPAIGN_SCRIPT_BINDING_INVALID')
         primary=primary or resource==spec.resource

@@ -8,7 +8,7 @@ from copy import deepcopy
 from .profiles import HEX256, ProfileError
 
 ADAPTER_ID = "virtual-stock-v1"
-_ITEM = re.compile(r"[a-z0-9#_-]{1,8}")
+_ITEM = re.compile(r"[a-z0-9#_!$%&+=~-]{1,8}")
 _SELECTOR = re.compile(r"[a-z0-9][a-z0-9:_/-]{0,63}")
 _FIELDS = {"id", "item", "resource", "resource_sha256", "adapter_id",
            "selector", "copies", "optional", "payload"}
