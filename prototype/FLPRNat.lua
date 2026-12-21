@@ -15,7 +15,7 @@ Native.DEATH_DROP_TICKS = 15
 -- CIR looks for a reward its dying creature dropped (Adapter:_find_dropped)
 -- at most once in this many game ticks: each look reads every object of the
 -- area.
-Native.DROP_SCAN_TICKS = 5
+Native.DROP_SCAN_TICKS = 1
 -- An owed treasury handover (Adapter:retry_handovers) is tried again
 -- after this many game ticks.
 Native.HANDOVER_RETRY_TICKS = 30
@@ -981,9 +981,26 @@ local function arrived(before, after, resref)
             local backpack = current.slot >= Native.BACKPACK_FIRST and current.slot <= Native.BACKPACK_LAST
             if not previous or (backpack and previous.slot == current.slot and
                 not same(previous.payload, current.payload)) then
-                if found or not backpack then return nil, "DELIVERY_PLACEMENT_UNEXPECTED" end
+                if found or (previous and not backpack) then return nil, "DELIVERY_PLACEMENT_UNEXPECTED" end
                 found = current
             end
+        end
+    end
+    if not found then return nil, "DELIVERY_MESSAGE_LOST" end
+    return found
+end
+
+-- The one new instance of <resref> a container gained since <before>, ignoring
+-- unrelated items or gold removed from earlier slots meanwhile.
+local function new_container_item(before, after, resref)
+    local had, found = {}, nil
+    for _, item in ipairs(before) do
+        if item.payload.resref == resref then had[item.pointer] = item end
+    end
+    for _, current in ipairs(after) do
+        if current.payload.resref == resref and not had[current.pointer] then
+            if found then return nil, "DELIVERY_PLACEMENT_UNEXPECTED" end
+            found = current
         end
     end
     if not found then return nil, "DELIVERY_MESSAGE_LOST" end
@@ -1571,17 +1588,23 @@ function Adapter:_inspect(endpoint, id, source, source_id, unit, member, paid)
         for pile_id, pile in pairs(reward and self:_piles(reward.resref) or {}) do
             piles[pile_id], count = { pointer = pile.pointer, items = pile.items }, count + #pile.items
         end
-        if self.api.EEex_Sprite_GetPortraitIndex(owner.object) ~= -1 then count = 0 end
+        local is_party = self.api.EEex_Sprite_GetPortraitIndex(owner.object) ~= -1
+        local party_count = reward and self:_count_party(reward.resref) or nil
+        if is_party then count = 0 end
+        local held_count = reward and ((is_party and party_count ~= nil) and party_count or count_named(items, reward.resref)) or 0
         self.reservations[endpoint.identity] = { owner = owner, items = items, kind = "deliver", id = id, empty = empty,
-            endpoint = endpoint, piles = reward and piles, merge = merge }
+            endpoint = endpoint, piles = reward and piles, merge = merge, party_before = party_count }
         return { identity = endpoint.identity, target_id = id, accepts = 1,
-            settle = reward and settle_value(count_named(items, reward.resref), count, member, paid) }
+            settle = reward and settle_value(held_count, count, member, paid),
+            party_settle = party_count ~= nil and (1 + party_count) or nil }
     end
     if endpoint.kind == "ground-pile" and #items ~= 0 then return nil, "TARGET_NOT_EMPTY" end
+    local party_count = reward and self:_count_party(reward.resref) or nil
     self.reservations[endpoint.identity] = { owner = owner, items = items, kind = "deliver", id = id,
-        endpoint = endpoint }
+        endpoint = endpoint, party_before = party_count }
     return { identity = endpoint.identity, target_id = id, accepts = 1,
-        settle = reward and settle_value(count_named(items, reward.resref), 0, member, paid) }
+        settle = reward and settle_value(count_named(items, reward.resref), 0, member, paid),
+        party_settle = party_count ~= nil and (1 + party_count) or nil }
 end
 
 -- A creature that died before its reward arrived can never hold it (Chris,
@@ -1610,10 +1633,32 @@ function Adapter:_inspect_ground(endpoint, id, reward, corpse, member, paid)
     if creature_conflict(queue, corpse.id, self.source_resrefs) or container_add(queue) then
         return nil, "TARGET_QUEUE_BUSY"
     end
+    local party_count = self:_count_party(reward.resref)
     self.reservations[endpoint.identity] = { owner = corpse, items = items, kind = "deliver", id = id,
-        ground = true, empty = empty, reward = reward, endpoint = endpoint }
+        ground = true, empty = empty, reward = reward, endpoint = endpoint, party_before = party_count }
     return { identity = endpoint.identity, target_id = id, accepts = 1, ground = true,
-        settle = settle_value(0, self:_count_piles(reward.resref), member, paid) }
+        settle = settle_value(0, self:_count_piles(reward.resref), member, paid),
+        party_settle = party_count ~= nil and (1 + party_count) or nil }
+end
+
+-- Total items of <name> across all current party portraits (0..5).
+-- Returns nil when the host API does not expose EEex_Sprite_GetInPortrait.
+function Adapter:_count_party(name)
+    local api = self.api
+    if type(api.EEex_Sprite_GetInPortrait) ~= "function" then return nil end
+    local seen, count = {}, 0
+    for index = 0, 5 do
+        local ok, member = pcall(api.EEex_Sprite_GetInPortrait, index)
+        if ok and member then
+            local ptr = raw_pointer(api, member)
+            local key = ptr ~= "0" and ptr or member
+            if not seen[key] then
+                seen[key] = true
+                count = count + count_named(self:_items({ object = member }, true), name)
+            end
+        end
+    end
+    return count
 end
 
 -- How many items of <name> lie in the ground piles of the visible area.
@@ -1810,7 +1855,8 @@ function Adapter:execute(command)
         source_id = command.source_id, target_id = command.target_id,
         payload = payload(source.payload) }
     self.pending = { receipt = receipt, endpoint = endpoint, kind = kind, owner = owner,
-        before = before, removed = reserved.selected, tick = self.tick, complete = false }
+        before = before, removed = reserved.selected, tick = self.tick, complete = false,
+        party_before = reserved.party_before }
     self.reservations[command.identity] = nil
     local p = source.payload
     local action
@@ -1875,7 +1921,8 @@ function Adapter:execute(command)
         local queued = #added == 1 and created_payload(added[1].payload, p, stack_limit)
         if created and #added == 0 and conflicting == 0 then
             self:_preserve_container_flags(owner, placed, created)
-            self.pending.created_pointer, self.pending.created = placed.pointer, created
+            self:_note_placed(owner, placed.pointer)
+            self.pending.created_pointer, self.pending.created, self.pending.proven = placed.pointer, created, true
         elseif queued and unchanged(before, after) and conflicting == 1 and added[1].target == owner.id and
             added[1].source == owner.id and added[1].form == "container" and added[1].slot == 32767 then
             -- The engine queues an embedded CItem value, then Run() heap-copies
@@ -1919,7 +1966,7 @@ function Adapter:_execute_ground(command, reserved, endpoint, p)
     -- Its pile is in the visible area (Adapter:_ground_left).
     self.pending = { receipt = receipt, endpoint = endpoint, kind = "target", owner = owner,
         before = before, tick = self.tick, complete = false, ground = true,
-        area = text(api.EEex_Area_GetVisible().m_resref) }
+        area = text(api.EEex_Area_GetVisible().m_resref), party_before = reserved.party_before }
     self.reservations[command.identity] = nil
     -- Pending/attempted are published first; an exception must disable this
     -- adapter, never cause a blind action retry.
@@ -2013,6 +2060,13 @@ function Adapter:observe(command)
     if pending.kind == "target" and pending.endpoint.kind == "creature" then
         return self:_observe_creature(pending, receipt)
     end
+    if pending.kind == "target" and not pending.queued and pending.proven then
+        local supported, sup_reason = self:_supported(receipt.payload)
+        if not supported then return nil, sup_reason end
+        receipt.created, receipt.nonce_bound_instance, receipt.lootable = 1, 1, 1
+        self.pending = nil
+        return receipt
+    end
     local owner, reason = self:_resolve(pending.endpoint, pending.kind)
     if not owner then return nil, reason end
     if owner.id ~= pending.owner.id or owner.pointer ~= pending.owner.pointer then return nil, "OWNER_CHANGED" end
@@ -2038,19 +2092,27 @@ function Adapter:observe(command)
             end
             if not pending.created_pointer then
                 if matching then
-                    if not unchanged(pending.before, items) then return nil, "DELIVERY_EARLY_ITEM" end
+                    local early, why = new_container_item(pending.before, items, pending.created.resref)
+                    if early or why ~= "DELIVERY_MESSAGE_LOST" then return nil, "DELIVERY_EARLY_ITEM" end
                     return nil, "DELIVERY_SETTLING"
                 end
                 if queue.addresses[pending.queued.pointer] then return nil, "DELIVERY_MESSAGE_REUSED" end
-                local placed = placed_item(pending.before, items, {#pending.before + 1})
-                if not placed then return nil, "DELIVERY_MESSAGE_LOST" end
+                local placed, failure = new_container_item(pending.before, items, pending.created.resref)
+                if not placed then
+                    if failure == "DELIVERY_MESSAGE_LOST" and pending.party_before ~= nil then
+                        local party_now = self:_count_party(pending.created.resref)
+                        if party_now ~= nil and party_now >= pending.party_before + 1 then
+                            local supported; supported, reason = self:_supported(receipt.payload)
+                            if not supported then return nil, reason end
+                            receipt.created, receipt.nonce_bound_instance, receipt.lootable = 1, 1, 1
+                            self.pending = nil
+                            return receipt
+                        end
+                    end
+                    return nil, failure
+                end
                 local created = pending.created
                 if not same(placed.payload, created) then
-                    -- CMessageContainerAddItem::Run copies the message's item with
-                    -- the same CItem copy constructor as CMessageAddItem::Run, which
-                    -- can identify a zero-lore item (AMUL12 on EET 2.7.3). Set the
-                    -- flags its creation chose on the one proven new container
-                    -- instance, just as on its message; nothing else may differ.
                     local found = placed.payload
                     local expected = { resref = found.resref, charges = found.charges,
                         expiration = found.expiration, flags = created.flags }
@@ -2058,14 +2120,13 @@ function Adapter:observe(command)
                         not same(expected, created) then return nil, "DELIVERY_PAYLOAD_CHANGED" end
                     self:_preserve_container_flags(owner, placed, created)
                 end
-                -- The exact message has been consumed. Its append operation
-                -- produced one new full-payload item and preserved existing
-                -- contents. Pin that actual heap copy, then demand
-                -- another game tick before publishing the receipt.
-                pending.created_pointer, pending.pinned_tick = placed.pointer, self.tick
-                return nil, "DELIVERY_SETTLING"
+                local supported; supported, reason = self:_supported(receipt.payload)
+                if not supported then return nil, reason end
+                receipt.created, receipt.nonce_bound_instance, receipt.lootable = 1, 1, 1
+                self:_note_placed(owner, placed.pointer)
+                self.pending = nil
+                return receipt
             end
-            if self.tick <= pending.pinned_tick then return nil, "DELIVERY_SETTLING" end
         else
             -- Even the synchronous fallback must remain exclusive until its
             -- later receipt; an intervening queued producer invalidates proof.
@@ -2143,7 +2204,11 @@ function Adapter:unsettle(command, reason)
     for _, key in ipairs({ "session", "kind", "index", "nonce", "revision", "identity" }) do
         if receipt[key] ~= command[key] then return nil, "RECEIPT_MISMATCH" end
     end
-    self.pending, self.last_error, self.unsettled = nil, nil, reason
+    self.last_error, self.unsettled = nil, reason
+    if pending.found or pending.created_pointer then
+        return self:_left(pending, receipt)
+    end
+    self.pending = nil
     receipt.parked = 1
     return receipt
 end
@@ -2166,7 +2231,19 @@ function Adapter:_observe_ground(pending, receipt)
     if matching and not pending.pile_pointer then return nil, "DELIVERY_SETTLING" end
     local pile, reason = self:_ground_pile(queued.target, pending.endpoint)
     -- Another message at its address while its pile is not there: it changed.
-    if not pile then return nil, present and not matching and "DELIVERY_QUEUE_CONFLICT" or reason end
+    if not pile then
+        if not matching and not present and reason == "GROUND_PILE_MISSING" and pending.party_before ~= nil then
+            local party_now = self:_count_party(pending.created.resref)
+            if party_now ~= nil and party_now >= pending.party_before + 1 then
+                local supported, sup_reason = self:_supported(receipt.payload)
+                if not supported then return nil, sup_reason end
+                receipt.created, receipt.nonce_bound_instance, receipt.lootable, receipt.holder = 1, 1, 1, "ground"
+                self.pending = nil
+                return receipt
+            end
+        end
+        return nil, present and not matching and "DELIVERY_QUEUE_CONFLICT" or reason
+    end
     if pending.pile_pointer and pile.pointer ~= pending.pile_pointer then return nil, "OWNER_CHANGED" end
     local items = self:_pile_items(pile, pending.created.resref)
     if matching then
@@ -2175,16 +2252,26 @@ function Adapter:_observe_ground(pending, receipt)
     end
     if not pending.created_pointer then
         local placed = first_new(pending.pile_before, items)
-        if not placed then return nil, present and "DELIVERY_QUEUE_CONFLICT" or "DELIVERY_MESSAGE_LOST" end
+        if not placed then
+            if not present and pending.party_before ~= nil then
+                local party_now = self:_count_party(pending.created.resref)
+                if party_now ~= nil and party_now >= pending.party_before + 1 then
+                    local supported, sup_reason = self:_supported(receipt.payload)
+                    if not supported then return nil, sup_reason end
+                    receipt.created, receipt.nonce_bound_instance, receipt.lootable, receipt.holder = 1, 1, 1, "ground"
+                    self.pending = nil
+                    return receipt
+                end
+            end
+            return nil, present and "DELIVERY_QUEUE_CONFLICT" or "DELIVERY_MESSAGE_LOST"
+        end
         local copy = reward_copy(placed.payload, pending.created)
         if not copy then return nil, "DELIVERY_PAYLOAD_CHANGED" end
         -- The add copies the item as for a container target and can identify
         -- a zero-lore item; restore the flags its creation chose.
         if copy == "identified" then self:_preserve_container_flags(pile, placed, pending.created) end
-        pending.created_pointer, pending.pinned_tick, pending.pile_pointer = placed.pointer, self.tick, pile.pointer
-        return nil, "DELIVERY_SETTLING"
+        return self:_on_ground(pending, receipt, pile, placed.pointer)
     end
-    if self.tick <= pending.pinned_tick then return nil, "DELIVERY_SETTLING" end
     if not holding(items, pending.created_pointer, pending.created) then return nil, "CREATED_INSTANCE_CHANGED" end
     return self:_on_ground(pending, receipt, pile, pending.created_pointer)
 end
@@ -2298,14 +2385,34 @@ function Adapter:_observe_creature(pending, receipt)
         if items and pending.merge then
             local merged = merged_into(pending.before, items, pending.merge)
             if merged then
-                pending.created_pointer, pending.created_slot, pending.pinned_tick = merged.pointer, merged.slot, self.tick
-                pending.merged = merged.payload
-                return nil, "DELIVERY_SETTLING"
+                local supported, sup_reason = self:_supported(receipt.payload)
+                if not supported then return nil, sup_reason end
+                local party = owner and api.EEex_Sprite_GetPortraitIndex(owner.object) ~= -1
+                self:_note_placed(owner, merged.pointer)
+                receipt.created, receipt.nonce_bound_instance, receipt.slot = 1, 1, merged.slot
+                if party then
+                    receipt.lootable, receipt.holder = 1, "party"
+                else
+                    receipt.lootable, receipt.held, receipt.holder = 0, 1, "creature"
+                end
+                self.pending = nil
+                return receipt
             end
         end
+        local party = owner and api.EEex_Sprite_GetPortraitIndex(owner.object) ~= -1
         local placed, failure = nil, "DELIVERY_MESSAGE_LOST"
         if items then placed, failure = arrived(pending.before, items, created.resref) end
         if not placed then
+            if party and not present and failure == "DELIVERY_MESSAGE_LOST" and pending.party_before ~= nil then
+                local party_now = self:_count_party(created.resref)
+                if party_now ~= nil and party_now >= pending.party_before + 1 then
+                    local supported, sup_reason = self:_supported(receipt.payload)
+                    if not supported then return nil, sup_reason end
+                    receipt.created, receipt.nonce_bound_instance, receipt.lootable, receipt.holder = 1, 1, 1, "party"
+                    self.pending = nil
+                    return receipt
+                end
+            end
             -- Not in a living creature: lost, or changed where another message
             -- has its address. Not in a dead one: dropped.
             if state == "alive" and present and failure == "DELIVERY_MESSAGE_LOST" then
@@ -2326,10 +2433,22 @@ function Adapter:_observe_creature(pending, receipt)
             item.m_flags = created.flags
             assert(same(self:_item(item).payload, created), "CREATED_FLAGS_NOT_PRESERVED")
         end
-        pending.created_pointer, pending.created_slot, pending.pinned_tick = placed.pointer, placed.slot, self.tick
-        return nil, "DELIVERY_SETTLING"
+        self:_note_placed(owner, placed.pointer)
+        if state == "dead" and not party then
+            pending.created_pointer, pending.created_slot = placed.pointer, placed.slot
+            return self:_corpse_reward(pending, owner, items, placed, queue)
+        end
+        local supported, sup_reason = self:_supported(receipt.payload)
+        if not supported then return nil, sup_reason end
+        receipt.created, receipt.nonce_bound_instance, receipt.slot = 1, 1, placed.slot
+        if party then
+            receipt.lootable, receipt.holder = 1, "party"
+        else
+            receipt.lootable, receipt.held, receipt.holder = 0, 1, "creature"
+        end
+        self.pending = nil
+        return receipt
     end
-    if self.tick <= pending.pinned_tick then return nil, "DELIVERY_SETTLING" end
     local kept = items and item_at(items, pending.created_slot)
     if kept and kept.pointer ~= pending.created_pointer then kept = nil end
     if kept and not same(kept.payload, pending.merged or created) then return nil, "CREATED_INSTANCE_CHANGED" end
@@ -2424,6 +2543,17 @@ function Adapter:_find_dropped(pending, queue, owner)
     end
     if count > 1 then return nil, "DROPPED_REWARD_AMBIGUOUS" end
     if count == 0 then
+        if pending.party_before ~= nil then
+            local party_now = self:_count_party(created.resref)
+            if party_now ~= nil and party_now >= pending.party_before + 1 then
+                local receipt = pending.receipt
+                local supported, sup_reason = self:_supported(receipt.payload)
+                if not supported then return nil, sup_reason end
+                receipt.created, receipt.nonce_bound_instance, receipt.lootable, receipt.holder = 1, 1, 1, "ground"
+                self.pending = nil
+                return receipt
+            end
+        end
         if owner or self.tick - pending.gone_tick < Native.DEATH_DROP_TICKS then return nil, "DELIVERY_SETTLING" end
         local receipt = pending.receipt
         receipt.created = 0
@@ -2434,9 +2564,7 @@ function Adapter:_find_dropped(pending, queue, owner)
     if reward_copy(found.item.payload, created) == "identified" then
         self:_preserve_container_flags(found.pile, found.item, created)
     end
-    pending.found = { id = found.pile.id, pile_pointer = found.pile.pointer, pointer = found.item.pointer }
-    pending.found_tick = self.tick
-    return nil, "DELIVERY_SETTLING"
+    return self:_on_ground(pending, pending.receipt, found.pile, found.item.pointer)
 end
 
 function Adapter:_observe_found(pending, receipt)
@@ -2479,7 +2607,7 @@ function Adapter:settle_parked(request)
     local receipt = { kind = request.kind, mode = request.mode, index = request.index,
         session = request.session, token = request.token, revision = request.revision,
         source_id = request.source_id, target_id = request.target_id, settle = request.settle,
-        payload = reward, arrived = 0 }
+        party_settle = request.party_settle, payload = reward, arrived = 0 }
     if endpoint.kind == "store" then
         if self.api.FLPR.Shop:delivered(request.index) then receipt.arrived, receipt.holder = 1, "store" end
         return receipt
@@ -2488,15 +2616,25 @@ function Adapter:settle_parked(request)
     for _, message in ipairs(self:_queue().additions) do
         if message.payload.resref == reward.resref then return nil, "TARGET_QUEUE_BUSY" end
     end
+    local party_before = integer(request.party_settle, 1, 2147483647) and (request.party_settle - 1) or nil
+    local function party_gained()
+        if party_before == nil then return false end
+        local now = self:_count_party(reward.resref)
+        return now ~= nil and now >= party_before + 1
+    end
     local owner, reason, unusable = self:_resolve(endpoint, "target", nil, true)
     if endpoint.kind ~= "creature" then
         if owner then
-            if count_named(self:_items(owner, false), reward.resref) == counts.held + 1 then
+            if count_named(self:_items(owner, false), reward.resref) >= counts.held + 1 or party_gained() then
                 receipt.arrived, receipt.holder = 1, "container"
             end
             return receipt
         end
         if reason ~= "OWNER_MISSING" or not self:_gone(endpoint) then return nil, reason end
+        if party_gained() then
+            receipt.arrived, receipt.holder = 1, "container"
+            return receipt
+        end
         -- Container or ground pile is missing from its area: item is lost.
         receipt.lost = 1
         return receipt
@@ -2507,16 +2645,28 @@ function Adapter:settle_parked(request)
         local api = self.api
         local party = api.EEex_Sprite_GetPortraitIndex(owner.object) ~= -1
         local body = count_named(self:_items(owner, true), reward.resref)
-        if party or self:_living(owner.object) then
-            if body == counts.held + 1 then receipt.arrived, receipt.holder = 1, party and "party" or "creature" end
-        elseif body + self:_count_piles(reward.resref) == counts.held + counts.piles + 1 then
+        if party then
+            local party_now = self:_count_party(reward.resref)
+            if body >= counts.held + 1 or party_gained() or
+                (party_before == nil and party_now ~= nil and party_now >= counts.held + 1) then
+                receipt.arrived, receipt.holder = 1, "party"
+            end
+        elseif self:_living(owner.object) then
+            if body >= counts.held + 1 then
+                receipt.arrived, receipt.holder = 1, "creature"
+            elseif party_gained() then
+                receipt.arrived, receipt.holder = 1, "party"
+            end
+        elseif body + self:_count_piles(reward.resref) >= counts.held + counts.piles + 1 then
             -- In its body where its death drop took nothing after it came.
             receipt.arrived, receipt.holder = 1, body > counts.held and "creature" or "ground"
+        elseif party_gained() then
+            receipt.arrived, receipt.holder = 1, "ground"
         end
         return receipt
     end
     if reason == "OWNER_MISSING" and self:_gone(endpoint) then
-        if self:_count_piles(reward.resref) == counts.held + counts.piles + 1 then
+        if self:_count_piles(reward.resref) >= counts.held + counts.piles + 1 or party_gained() then
             receipt.arrived, receipt.holder = 1, "ground"
         else
             receipt.lost = 1

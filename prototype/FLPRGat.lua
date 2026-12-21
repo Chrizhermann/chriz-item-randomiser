@@ -757,6 +757,7 @@ local DUPLICATE_ROWS={
     ['bg1:duplicate:10']={item={'scrl2f'},resource={'sto:ulgoth'}},
     ['bg1:duplicate:11']={item={'scrl2h'},resource={'sto:ulgoth'}},
     ['bg1:duplicate:12']={item={'scrl1q'},resource={'cre:nemphr'}},
+    ['bg1:duplicate:13']={item={'bow08'},resource={'cre:marek'},replacement={'bow05'}},
     ['bg2:duplicate:3']={item={'xbow06'},resource={'sto:bernard'}},
     ['bg2:duplicate:4']={item={'ax1h16'},resource={'cre:amcarras'}},
     ['bg2:duplicate:5']={item={'boot12'},resource={'cre:amcarras'}},

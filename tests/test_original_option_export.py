@@ -935,7 +935,7 @@ class OriginalOptionExportTests(unittest.TestCase):
         self.assertEqual(list(native['sources']), [physical])
         source = native['sources'][physical]
         self.assertEqual((source['kind'], source['replacement'], source['reward_selected_global']),
-                         ('guarded-creature', 'dwsw1h02', 'FLPR_QM2_42'))
+                         ('guarded-template', 'dwsw1h02', 'FLPR_QM2_42'))
         self.assertNotIn('auxiliary_creatures', source)
         self.assertFalse(list(base.parent.glob(revision + '.source-*.duplicate-*.original.cre')))
         self.assertEqual(native['resource_hashes']['DWSW1H02.ITM'], hashlib.sha256(item).hexdigest())
@@ -944,10 +944,7 @@ class OriginalOptionExportTests(unittest.TestCase):
                           target['inventory_reward'], target['reward_resource']),
                          ('creature', 'AR2202', 'udlesa', True, 'dlg:udlesa'))
         self.assertEqual(Path(str(base) + '.source-1.original.cre').read_bytes(), creature)
-        removed = parse_cre(Path(str(base) + '.source-1.removed.cre').read_bytes())['items']
-        pristine = parse_cre(creature)['items']
-        self.assertEqual(removed, [{**row, 'resref': 'dwsw1h02'} if number == index else row
-                                   for number, row in enumerate(pristine)])
+        self.assertFalse(Path(str(base) + '.source-1.removed.cre').exists())
         self.assertEqual((f.output / 'resource-overrides/UDLESA.DLG').read_bytes(), changed)
         patched = _Dialogue(changed, 'udlesa')
         self.assertEqual(patched.actions[:len(dialogue.actions)], dialogue.actions)

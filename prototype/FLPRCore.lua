@@ -25,7 +25,8 @@ Core.HOLDING_TARGET_KINDS = { actor = true, ["cre-template"] = true,
 Core.G = { state = "flpr_state", seed = "flpr_seed", units = "flpr_units",
     sources = "flpr_sources", targets = "flpr_targets", sequence = "flpr_sequence",
     journal = "flpr_jkind", index = "flpr_jindex", nonce = "flpr_jnonce",
-    provenance = "flpr_prov", guard = "flpr_guard", settle = "flpr_jsettle" }
+    provenance = "flpr_prov", guard = "flpr_guard", settle = "flpr_jsettle",
+    party_settle = "flpr_jparty" }
 local G = Core.G
 local Controller = {}
 Controller.__index = Controller
@@ -678,6 +679,7 @@ function Controller:restore()
         -- Auto-heal a parked unit whose counts were cleared rather than refusing the save.
         if phase == Core.PHASE.parked and not integer(self:_get(name("b", index)), 1, 2147483647) then
             self:_set(name("b", index), 0)
+            if self:_get(name("y", index)) ~= 0 then self:_set(name("y", index), 0) end
             if self:_get(name("n", index)) ~= 0 then self:_set(name("n", index), 0) end
             self:_set_phase("d", index, Core.PHASE.quarantined)
             phase = Core.PHASE.quarantined
@@ -729,7 +731,10 @@ function Controller:restore()
         -- retain the same delivery identity; do not erase conflicting evidence.
         if journal == 2 and self:_get(name("n", index)) ~= 0 and
             self:_get(name("n", index)) ~= self:_get(G.nonce) then return nil, "HELD_NONCE_INVALID" end
-        if phase ~= 1 then self:_set(G.journal, 0) end
+        if phase ~= 1 then
+            self:_set(G.journal, 0)
+            if journal == 2 and self:_get(G.party_settle) ~= 0 then self:_set(G.party_settle, 0) end
+        end
     else
         return nil, "JOURNAL_INCOMPLETE"
     end
@@ -819,6 +824,9 @@ function Controller:_begin(kind, index, witness)
         if witness.settle ~= nil and not integer(witness.settle, 1, 2147483647) then
             return nil, "WITNESS_INVALID"
         end
+        if witness.party_settle ~= nil and not integer(witness.party_settle, 1, 2147483647) then
+            return nil, "WITNESS_INVALID"
+        end
     end
     local nonce = self:_get(G.sequence) + 1
     if not integer(nonce, 1, 2147483647) then return nil, "NONCE_EXHAUSTED" end
@@ -826,7 +834,10 @@ function Controller:_begin(kind, index, witness)
     self:_set(G.sequence, nonce)
     self:_set(G.index, index)
     self:_set(G.nonce, nonce)
-    if kind == 2 then self:_set(G.settle, witness.settle or 0) end
+    if kind == 2 then
+        self:_set(G.settle, witness.settle or 0)
+        self:_set(G.party_settle, witness.party_settle or 0)
+    end
     self:_write_hash("w", witness.identity)
     self:_set_phase(prefix, index, 1)
     self:_set(G.journal, kind)
@@ -924,6 +935,7 @@ function Controller:observe(receipt)
     end
     self:_set_phase(kind == 1 and "s" or "d", index, outcome)
     self:_set(G.journal, 0)
+    if kind == 2 and self:_get(G.party_settle) ~= 0 then self:_set(G.party_settle, 0) end
     if outcome == Core.PHASE.quarantined then return nil, "MUTATION_QUARANTINED" end
     return true
 end
@@ -970,9 +982,12 @@ function Controller:_park(index)
     local settle = self:_get(G.settle)
     if not integer(settle, 1, 2147483647) then return nil, "PARK_EVIDENCE_MISSING" end
     if self:_phase("d", index) ~= Core.PHASE.in_flight then return nil, "JOURNAL_INVALID" end
+    local psettle = self:_get(G.party_settle)
     self:_set(name("b", index), settle)
+    self:_set(name("y", index), integer(psettle, 1, 2147483647) and psettle or 0)
     self:_set_phase("d", index, Core.PHASE.parked)
     self:_set(G.journal, 0)
+    if psettle ~= 0 then self:_set(G.party_settle, 0) end
     return true
 end
 
@@ -983,9 +998,15 @@ end
 -- counts, which restore refuses. A save made before the stop keeps both.
 function Controller:forfeit_settle()
     if not self:_active() then return end
-    if self:_get(G.journal) == 2 and self:_get(G.settle) ~= 0 then self:_set(G.settle, 0) end
+    if self:_get(G.journal) == 2 then
+        if self:_get(G.settle) ~= 0 then self:_set(G.settle, 0) end
+        if self:_get(G.party_settle) ~= 0 then self:_set(G.party_settle, 0) end
+    end
     for index = 1, #self.shape.units do
-        if self:_phase("d", index) == Core.PHASE.parked then self:_set(name("b", index), 0) end
+        if self:_phase("d", index) == Core.PHASE.parked then
+            self:_set(name("b", index), 0)
+            if self:_get(name("y", index)) ~= 0 then self:_set(name("y", index), 0) end
+        end
     end
 end
 
@@ -998,7 +1019,9 @@ function Controller:quarantine_delivery()
     if not integer(index, 1, #self.shape.units) then return nil, "INDEX_INVALID" end
     if self:_phase("d", index) ~= Core.PHASE.in_flight then return nil, "JOURNAL_INVALID" end
     self:_set(G.settle, 0)
+    if self:_get(G.party_settle) ~= 0 then self:_set(G.party_settle, 0) end
     self:_set(name("b", index), 0)
+    if self:_get(name("y", index)) ~= 0 then self:_set(name("y", index), 0) end
     if self:_get(name("n", index)) ~= 0 then self:_set(name("n", index), 0) end
     self:_set_phase("d", index, Core.PHASE.quarantined)
     self:_set(G.journal, 0)
@@ -1033,6 +1056,7 @@ function Controller:quarantine_parked(index)
     if self:_phase("d", index) ~= Core.PHASE.parked then return nil, "NOT_PARKED" end
     self.parked_requests[index] = nil
     self:_set(name("b", index), 0)
+    if self:_get(name("y", index)) ~= 0 then self:_set(name("y", index), 0) end
     if self:_get(name("n", index)) ~= 0 then self:_set(name("n", index), 0) end
     self:_set_phase("d", index, Core.PHASE.quarantined)
     return index
@@ -1070,10 +1094,12 @@ function Controller:parked_request(index)
         pending = { token = {} }
         self.parked_requests[index] = pending
     end
+    local psettle = self:_get(name("y", index))
     return { kind = "settle-parked", mode = "observe-only", index = index,
         session = self.session, token = pending.token, revision = self.manifest.revision,
         source_id = self.manifest.sources[self.shape.units[index].source].id,
         target_id = self.manifest.targets[slot.target].id, settle = settle,
+        party_settle = integer(psettle, 1, 2147483647) and psettle or nil,
         payload = self:reward_payload(index) }
 end
 
@@ -1096,7 +1122,7 @@ function Controller:confirm_parked(receipt)
     if self:_get(G.journal) ~= 0 then return nil, "MUTATION_PENDING" end
     local expected, reason = self:parked_request(index)
     if not expected then return nil, reason end
-    for _, field in ipairs({ "kind", "mode", "revision", "source_id", "target_id", "settle" }) do
+    for _, field in ipairs({ "kind", "mode", "revision", "source_id", "target_id", "settle", "party_settle" }) do
         if receipt[field] ~= expected[field] then return nil, "RECEIPT_MISMATCH" end
     end
     local holder = receipt.holder
@@ -1125,6 +1151,7 @@ function Controller:confirm_parked(receipt)
     end
     self:_set_phase("d", index, outcome)
     self:_set(name("b", index), 0)
+    if self:_get(name("y", index)) ~= 0 then self:_set(name("y", index), 0) end
     return true
 end
 

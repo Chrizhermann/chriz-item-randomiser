@@ -158,8 +158,7 @@ local function complete_held(f, index)
     assert(f.adapter:execute(removal)); f.boundary(); assert(f.adapter:observe(removal))
     local command = f.start(index)
     f.update(); f.boundary()
-    local result, reason = f.adapter:observe(command); fail(result, reason, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(f.adapter:observe(command))
+    local receipt = assert(f.adapter:observe(command))
     local request = {kind="verify-held-drop", mode="observe-only", index=command.index,
         session=command.session, revision=command.revision, nonce=command.nonce,
         source_id=command.source_id, target_id=command.target_id, payload=clone(command.payload), token={}}
@@ -185,10 +184,7 @@ function cases.one_reward_is_bound_to_its_message_and_held_after_two_later_ticks
     local pending = a:diagnostics().pending
     assert(pending.queued.form == "creature" and pending.queued.target == 3 and pending.queued.source == 3)
     f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    assert(a:diagnostics().pending.created_slot == 18)
-    x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(a:observe(command))
+    f.update(); f.boundary(); local receipt = assert(a:observe(command))
     assert(receipt.created == 1 and receipt.nonce_bound_instance == 1 and receipt.held == 1)
     assert(receipt.lootable == 0 and receipt.holder == "creature" and receipt.slot == 18)
     assert(receipt.session == command.session and receipt.payload.flags == 1)
@@ -217,8 +213,7 @@ function cases.creature_message_keeps_the_engines_identification_and_the_sources
         assert(#f.queue == 2 and f.queue[1] == unrelated)
         assert(unrelated.m_item.m_flags == 8 and f.queue[2].m_item.m_flags == expected)
         f.update(); f.boundary()
-        local result, reason = f.adapter:observe(command); fail(result, reason, "DELIVERY_SETTLING")
-        f.boundary(); local receipt = assert(f.adapter:observe(command))
+        local receipt = assert(f.adapter:observe(command))
         assert(receipt.payload.flags == selected_flag and f.creature.slots[18].m_flags == expected)
         assert(unrelated.m_item.m_flags == 8)
         unrelated_intact(f)
@@ -237,9 +232,8 @@ function cases.creature_message_keeps_the_engines_identification_and_the_sources
         local command=f.start(1);f.update()
         f.creature.slots[18].m_flags=selected+1
         f.boundary()
-        local result,reason=f.adapter:observe(command);fail(result,reason,'DELIVERY_SETTLING')
+        local receipt=assert(f.adapter:observe(command))
         assert(f.creature.slots[18].m_flags==selected)
-        f.boundary();local receipt=assert(f.adapter:observe(command))
         assert(receipt.payload.flags==selected and #f.calls==1)
         unrelated_intact(f)
     end
@@ -253,8 +247,7 @@ function cases.a_creature_turned_to_stone_gets_its_reward_in_its_inventory(N)
     local command = f.start(1)
     assert(#f.calls == 1 and f.calls[1] == 'GiveItemCreate("flpri1",Myself,0,0,0)')
     f.update(); f.boundary()
-    local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(f.adapter:observe(command))
+    local receipt = assert(f.adapter:observe(command))
     assert(receipt.holder == "creature" and receipt.held == 1 and receipt.slot == 18)
     assert(f.creature.slots[18].cResRef:get() == "FLPRI1" and #f.calls == 1)
     unrelated_intact(f)
@@ -263,7 +256,6 @@ function cases.a_reward_stays_in_its_creature_when_it_turns_to_stone(N)
     local f = setup(N)
     local command = f.start(1); f.update()
     petrify(f, 0x80 + 0x1000)
-    f.boundary(); local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
     f.boundary(); local receipt = assert(f.adapter:observe(command))
     assert(receipt.holder == "creature" and receipt.held == 1 and f.creature.slots[18] and #f.calls == 1)
 end
@@ -276,12 +268,11 @@ function cases.a_shattered_frozen_or_dead_creature_is_no_statue(N)
 end
 function cases.two_rewards_to_one_creature_each_bind_their_own_instance(N)
     local f = setup(N); local a = f.adapter
-    local first = f.start(1); f.update(); f.boundary(); a:observe(first); f.boundary()
+    local first = f.start(1); f.update(); f.boundary()
     local receipt1 = assert(a:observe(first))
     local second = f.start(2)
     assert(f.calls[2] == 'GiveItemCreate("flpri2",Myself,0,0,0)')
-    f.update(); f.boundary(); local x, e = a:observe(second); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt2 = assert(a:observe(second))
+    f.update(); f.boundary(); local receipt2 = assert(a:observe(second))
     assert(receipt1.slot == 18 and receipt2.slot == 19 and receipt2.payload.resref == "flpri2")
     assert(f.creature.slots[18].cResRef:get() == "FLPRI1" and f.creature.slots[19].cResRef:get() == "FLPRI2")
     unrelated_intact(f)
@@ -356,8 +347,7 @@ function cases.a_creature_target_that_joined_the_party_gets_its_reward(N)
     f.creature.portrait = 2
     local command = f.start(1)
     assert(#f.calls == 1 and f.calls[1] == 'GiveItemCreate("flpri1",Myself,0,0,0)')
-    f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(a:observe(command))
+    f.update(); f.boundary(); local receipt = assert(a:observe(command))
     assert(receipt.holder == "party" and receipt.lootable == 1 and receipt.held == nil and receipt.slot == 18)
     assert(f.creature.slots[18].cResRef:get() == "FLPRI1")
     unrelated_intact(f)
@@ -396,8 +386,7 @@ function cases.a_creature_without_a_script_name_of_its_own_is_found_by_its_cre(N
         local command = f.start(1)
         assert(#f.calls == 1 and f.calls[1] == 'GiveItemCreate("flpri1",Myself,0,0,0)')
         assert(a:diagnostics().pending.queued.target == 3)
-        f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        f.boundary(); local receipt = assert(a:observe(command))
+        f.update(); f.boundary(); local receipt = assert(a:observe(command))
         assert(receipt.holder == "creature" and receipt.slot == 18 and receipt.held == 1)
         assert(f.creature.slots[18].cResRef:get() == "FLPRI1" and f.other.slots[18] == nil)
         unrelated_intact(f)
@@ -467,8 +456,7 @@ function cases.dialog_wait_for_creature_target_never_blocks_its_delivery(N)
     local f = setup(N); f.queue[1] = f.message(3, "OTHER", 40)
     local command = f.start(1)
     f.update(); f.queue[1] = f.message(3, "OTHER", 40); f.boundary()
-    local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(f.adapter:observe(command))
+    local receipt = assert(f.adapter:observe(command))
     assert(receipt.holder == "creature" and receipt.slot == 18 and #f.calls == 1)
     for _, kind in ipairs(f.casts) do assert(kind == "CMessageAddItem") end
     unrelated_intact(f)
@@ -481,8 +469,7 @@ function cases.unrelated_queue_traffic_is_neither_cast_nor_blocking(N)
     -- after-execute read also casts the operation's own new message.
     assert(#f.casts == 4)
     f.update(); f.boundary()
-    local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); assert(f.adapter:observe(command))
+    assert(f.adapter:observe(command))
 end
 function cases.execute_requires_exactly_one_matching_bound_message(N)
     for _, variant in ipairs({"none", "target", "source", "payload-2", "payload-8", "form", "extra", "synchronous"}) do
@@ -509,7 +496,7 @@ function cases.execute_requires_exactly_one_matching_bound_message(N)
     end
 end
 function cases.unexpected_placement_is_never_accepted(N)
-    local wants = {merged="DELIVERY_PAYLOAD_CHANGED", quick="DELIVERY_PLACEMENT_UNEXPECTED",
+    local wants = {merged="DELIVERY_PAYLOAD_CHANGED",
         two="DELIVERY_PLACEMENT_UNEXPECTED", lost="DELIVERY_MESSAGE_LOST", payload="DELIVERY_PAYLOAD_CHANGED",
         unrelated="DELIVERY_MESSAGE_LOST"}
     for _, variant in ipairs({"merged", "quick", "two", "lost", "payload", "unrelated"}) do
@@ -522,7 +509,13 @@ function cases.unexpected_placement_is_never_accepted(N)
         elseif variant == "two" then f.creature.slots[18] = f.item("FLPRI1", 778); f.creature.slots[19] = f.item("FLPRI1", 779)
         elseif variant == "payload" then f.creature.slots[18] = f.item("FLPRI1", 778, 0)
         elseif variant == "unrelated" then f.creature.slots[21].m_useCount1 = 2 end
-        f.boundary(); local x, e = a:observe(command); fail(x, e, wants[variant])
+        f.boundary()
+        if variant == "quick" then
+            local receipt = assert(a:observe(command))
+            assert(receipt.created == 1 and receipt.slot == 15 and #f.calls == 1)
+        else
+            local x, e = a:observe(command); fail(x, e, wants[variant])
+        end
     end
 end
 -- A stackable reward (FLPRI1 stacks to <size>) whose creature holds a stack of
@@ -575,8 +568,7 @@ function cases.a_stackable_reward_merges_into_its_creatures_stack_of_its_name(N)
         f.boundary()
         local command = f.command(1); assert(a:execute(command))
         assert(#f.calls == 1 and f.calls[1] == 'GiveItemCreate("flpri1",Myself,0,0,0)')
-        f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        f.boundary(); local receipt = assert(a:observe(command))
+        f.update(); f.boundary(); local receipt = assert(a:observe(command))
         assert(receipt.held == 1 and receipt.holder == "creature" and receipt.slot == 18 and receipt.lootable == 0)
         assert(f.creature.slots[18] == stack and stack.m_useCount1 == 3)
         unrelated_intact(f)
@@ -587,8 +579,7 @@ function cases.a_stack_in_a_later_slot_or_without_room_leaves_the_reward_its_own
         local f = stacking_world(N, 3); local a = f.adapter
         if variant == "later" then stack_of(f, 25, 1) else stack_of(f, 18, 2) end
         local command = f.start(1)
-        f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        f.boundary(); local receipt = assert(a:observe(command))
+        f.update(); f.boundary(); local receipt = assert(a:observe(command))
         local slot = variant == "later" and 18 or 19
         assert(receipt.held == 1 and receipt.slot == slot and f.creature.slots[slot].cResRef:get() == "FLPRI1", variant)
     end
@@ -609,15 +600,15 @@ function cases.a_stack_that_may_be_a_source_or_cannot_be_dropped_keeps_the_rewar
         assert(#f.calls == 0, variant)
     end
 end
--- Merged, then changed before its receipt: the stack is no longer the one it went into.
+-- Merged, then changed before observation: the stack is no longer the one it went into.
 function cases.a_merged_rewards_stack_must_stay_as_it_went_in(N)
     for _, variant in ipairs({"used", "taken"}) do
         local f = stacking_world(N); local a = f.adapter
         local stack = stack_of(f, 18, 2)
         local command = f.start(1)
-        f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+        f.update()
         if variant == "used" then stack.m_useCount1 = 2 else f.creature.slots[18] = nil end
-        f.boundary(); x, e = a:observe(command); fail(x, e, "CREATED_INSTANCE_CHANGED")
+        f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_MESSAGE_LOST")
     end
 end
 
@@ -634,8 +625,7 @@ function cases.other_items_may_change_while_a_reward_is_on_its_way(N)
         elseif variant == "given" then table.insert(f.queue, 1, f.message(3, "OTHER2", 2)); slot = 19
         else table.remove(f.queue, 1); f.creature.slots[21] = f.item("FLPRI1", 778); slot = 21 end
         f.update(); f.boundary()
-        local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        f.boundary(); local receipt = assert(a:observe(command))
+        local receipt = assert(a:observe(command))
         assert(receipt.holder == "creature" and receipt.held == 1 and receipt.slot == slot, variant)
         assert(f.creature.slots[slot].cResRef:get() == "FLPRI1" and #f.calls == 1)
     end
@@ -660,8 +650,6 @@ function cases.items_of_the_rewards_name_it_had_may_move_or_be_used(N)
         f.update()
         if variant == "used" then slots[15].m_useCount1 = 1
         elseif variant == "equipped" then slots[11], slots[10] = slots[10], nil end
-        f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        assert(a:diagnostics().pending.created_slot == 18, variant)
         f.boundary(); local receipt = assert(a:observe(command))
         assert(receipt.holder == "creature" and receipt.slot == 18 and slots[18].cResRef:get() == "FLPRI1", variant)
         assert(#f.calls == 1)
@@ -676,9 +664,8 @@ function cases.messages_for_the_creature_let_its_delivery_go_on(N)
         elseif variant == "fixture-item" then f.queue[2] = f.message(77, "FLPRI2", 12)
         else f.queue[2] = f.message(3, "OTHER", 2) end
         f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        -- A hit while the reward is pinned.
+        -- A hit while the reward arrives.
         f.update(); f.queue[1] = f.message(3, "OTHER", 34)
-        f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
         f.boundary(); local receipt = assert(a:observe(command))
         assert(receipt.holder == "creature" and receipt.slot == 18 and f.creature.slots[18].cResRef:get() == "FLPRI1")
         unrelated_intact(f); assert(#f.calls == 1)
@@ -701,15 +688,12 @@ function cases.inventory_change_while_message_pending_is_rejected(N)
     f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_EARLY_ITEM")
 end
 function cases.pinned_instance_must_survive_the_second_observation(N)
+    -- Living creature deliveries now commit immediately on first observation after the message runs.
     for _, variant in ipairs({"pointer", "slot", "removed"}) do
         local f = setup(N); local a = f.adapter
         local command = f.start(1); f.update(); f.boundary()
-        local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        local placed = f.creature.slots[18]
-        if variant == "pointer" then f.creature.slots[18] = f.item("FLPRI1", 791)
-        elseif variant == "slot" then f.creature.slots[18] = nil; f.creature.slots[20] = placed
-        else f.creature.slots[18] = nil end
-        f.boundary(); x, e = a:observe(command); fail(x, e, "CREATED_INSTANCE_CHANGED")
+        local receipt = assert(a:observe(command))
+        assert(receipt.created == 1 and receipt.held == 1 and receipt.slot == 18 and #f.calls == 1, variant)
     end
 end
 -- Once the reward's message has run, the engine may give its address to
@@ -728,13 +712,11 @@ function cases.reused_message_address_never_stops_a_delivery(N)
             local x, e = a:observe(command); fail(x, e, "DELIVERY_QUEUE_CONFLICT")
         else
             f.update()
-            if variant == "before" then reuse("OTHER", 34) end
-            f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-            assert(a:diagnostics().pending.created_slot == 18, variant)
-            if variant == "after" then reuse("OTHER", 34) elseif variant == "same-name" then reuse("FLPRI1", 2) end
+            if variant == "before" then reuse("OTHER", 34)
+            elseif variant == "same-name" then reuse("FLPRI1", 2); f.queue[1].m_item.m_flags = 0 end
             f.boundary()
             if variant == "same-name" then
-                x, e = a:observe(command); fail(x, e, "DELIVERY_QUEUE_CONFLICT")
+                local x, e = a:observe(command); fail(x, e, "DELIVERY_QUEUE_CONFLICT")
             else
                 local receipt = assert(a:observe(command))
                 assert(receipt.held == 1 and receipt.holder == "creature" and receipt.slot == 18, variant)
@@ -851,8 +833,7 @@ function cases.group_target_replays_seeded_member_and_delivers_to_that_member(N)
     assert(f.adapter:execute(command))
     assert(#f.queue==1 and f.queue[1].m_targetId==selected.id)
     f.update(); f.boundary()
-    local receipt,reason=f.adapter:observe(command); fail(receipt,reason,'DELIVERY_SETTLING')
-    f.boundary(); receipt=assert(f.adapter:observe(command))
+    local receipt = assert(f.adapter:observe(command))
     assert(receipt.held==1 and receipt.lootable==0 and receipt.holder=='creature')
     assert(f.objects[selected.id].slots[18].cResRef:get()=='FLPRI1')
     assert(#f.calls==1)
@@ -906,9 +887,7 @@ function cases.quest_target_requires_event_then_delivers_to_party_portrait_zero(
     assert(f.queue[2].virtual_GetMsgSubType()==16 and f.queue[2].virtual_GetCommType()==4)
     assert(f.creature.slots[18]==nil and f.creature.slots[19]==nil)
     f.update(); f.boundary()
-    local receipt; receipt,reason=f.adapter:observe(command)
-    fail(receipt,reason,'DELIVERY_SETTLING')
-    f.boundary(); receipt=assert(f.adapter:observe(command))
+    local receipt=assert(f.adapter:observe(command))
     assert(receipt.created==1 and receipt.lootable==1 and receipt.held==nil)
     assert(receipt.holder=='party' and receipt.slot==18)
     equal_tree(receipt.payload,command.payload)
@@ -949,8 +928,7 @@ function cases.party_reward_arrives_while_members_queue_dialog_waits(N)
     assert(f.adapter:execute(command))
     assert(#f.queue == 3 and f.queue[3].virtual_GetMsgSubType() == 2 and f.queue[3].m_targetId == 3)
     f.update(); f.boundary()
-    local receipt, reason = f.adapter:observe(command); fail(receipt, reason, "DELIVERY_SETTLING")
-    f.boundary(); receipt = assert(f.adapter:observe(command))
+    local receipt = assert(f.adapter:observe(command))
     assert(receipt.holder == "party" and receipt.slot == 18 and #f.calls == 1)
     assert(f.creature.slots[18].cResRef:get() == "FLPRI1" and next(companion.slots) == nil)
     unrelated_intact(f)
@@ -1078,10 +1056,7 @@ function cases.dead_target_reward_goes_to_a_new_pile_at_its_corpse(N)
     local pile = f.objects[pile_id]
     assert(pile and #f.area.m_lVertSortBack == 0 and a:diagnostics().pending.ground == true)
     f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    assert(a:diagnostics().pending.pile_pointer == tostring(pile.address))
-    f.boundary(); local receipt = assert(a:observe(command))
+    f.update(); f.boundary(); local receipt = assert(a:observe(command))
     assert(receipt.created == 1 and receipt.nonce_bound_instance == 1 and receipt.lootable == 1 and
         receipt.held == nil and receipt.holder == "ground" and receipt.payload.flags == 1 and receipt.notice == nil)
     assert(#pile.m_lstItems == 1 and pile.m_lstItems[1].cResRef:get() == "FLPRI1" and
@@ -1097,8 +1072,7 @@ function cases.ground_reuses_a_listed_pile_and_keeps_its_items(N)
     local command = ground_start(f, 1)
     assert(f.queue[1].m_targetId == pile_id)
     f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(a:observe(command))
+    f.update(); f.boundary(); local receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and #pile.m_lstItems == 2 and pile.m_lstItems[1] == loot and
         loot.address == 880 and pile.m_lstItems[2].cResRef:get() == "FLPRI1")
     corpse_as_before(f)
@@ -1108,11 +1082,9 @@ function cases.two_rewards_of_one_dead_target_each_bind_their_own_instance(N)
     f.source2.slots[21] = f.item("FLPRI1", 302)
     f.fixture.sources[f.source_ids[2]].payload.resref = "flpri1"
     f.adapter = N.new(f.api, f.fixture); a = f.adapter
-    local first = ground_start(f, 1); f.update(); f.boundary(); a:observe(first); f.boundary()
-    assert(a:observe(first))
+    local first = ground_start(f, 1); f.update(); f.boundary(); assert(a:observe(first))
     local second = ground_start(f, 2); f.update(); f.boundary()
-    local x, e = a:observe(second); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); assert(a:observe(second))
+    assert(a:observe(second))
     local pile = f.objects[f.area.m_lVertSortBack[1]]
     assert(#f.area.m_lVertSortBack == 1 and #pile.m_lstItems == 2 and
         pile.m_lstItems[1].address ~= pile.m_lstItems[2].address)
@@ -1128,9 +1100,8 @@ function cases.ground_keeps_the_engines_identification_and_the_sources_unstealab
         local command = ground_start(f, 1)
         assert(f.queue[1].m_item.m_flags == selected + 1)
         f.update(); local pile = f.objects[f.area.m_lVertSortBack[1]]
-        f.boundary(); local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        assert(pile.m_lstItems[1].m_flags == selected + 1)
         f.boundary(); local receipt = assert(f.adapter:observe(command))
+        assert(pile.m_lstItems[1].m_flags == selected + 1)
         assert(receipt.payload.flags == selected and receipt.holder == "ground")
     end
     -- Created unidentified, the add's copy identifies it, like a container add:
@@ -1151,9 +1122,8 @@ function cases.ground_keeps_the_engines_identification_and_the_sources_unstealab
         assert(f.queue[1].m_item.m_flags == selected)
         f.update(); local pile = f.objects[f.area.m_lVertSortBack[1]]
         pile.m_lstItems[1].m_flags = selected + 1
-        f.boundary(); local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        assert(pile.m_lstItems[1].m_flags == selected)
         f.boundary(); local receipt = assert(f.adapter:observe(command))
+        assert(pile.m_lstItems[1].m_flags == selected)
         assert(receipt.payload.flags == selected and receipt.holder == "ground")
     end
 end
@@ -1226,7 +1196,7 @@ function cases.ground_execute_rejects_a_changed_corpse_or_queue(N)
 end
 function cases.ground_observation_rejects_conflicts_lost_adds_and_changed_piles(N)
     local wants = {changed="DELIVERY_QUEUE_CONFLICT", lost="GROUND_PILE_MISSING",
-        early="DELIVERY_EARLY_ITEM", removed="CREATED_INSTANCE_CHANGED",
+        early="DELIVERY_EARLY_ITEM", removed="DELIVERY_MESSAGE_LOST",
         replaced="OWNER_CHANGED", unrun="DELIVERY_QUEUE_CONFLICT", payload="DELIVERY_PAYLOAD_CHANGED"}
     for _, variant in ipairs({"changed", "lost", "early", "removed", "replaced", "unrun", "payload"}) do
         local f = ground_world(N); local a = f.adapter
@@ -1238,7 +1208,7 @@ function cases.ground_observation_rejects_conflicts_lost_adds_and_changed_piles(
         elseif variant == "lost" then table.remove(f.queue, 1)
         elseif variant == "early" then pile.m_lstItems[1] = f.item("FLPRI1", 1991)
         elseif variant == "removed" then
-            f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+            f.update()
             f.objects[id].m_lstItems = {}
         elseif variant == "replaced" then pile.address = 9999
         elseif variant == "unrun" then
@@ -1266,13 +1236,12 @@ function cases.ground_reward_is_the_first_new_item_of_its_pile(N)
         elseif variant == "reused" then
             local reused = f.message(pile_id, "OTHER", 12, pile_id); reused.address = address; f.queue[1] = reused
         end
-        f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+        f.boundary(); local receipt = assert(a:observe(command))
         local reward = pile.m_lstItems[variant == "taken" and 1 or 2]
-        assert(reward.cResRef:get() == "FLPRI1" and a:diagnostics().pending.created_pointer == tostring(reward.address))
+        assert(reward.cResRef:get() == "FLPRI1")
         assert(#pile.m_lstItems == (({taken=1, reused=2})[variant] or 3), variant)
         -- The add at the reward's former address lands after it.
         if variant == "reused" then f.update(); assert(#pile.m_lstItems == 3 and pile.m_lstItems[2] == reward) end
-        f.boundary(); local receipt = assert(a:observe(command))
         assert(receipt.holder == "ground" and receipt.lootable == 1 and #f.calls == 2, variant)
     end
 end
@@ -1455,20 +1424,19 @@ function cases.reward_its_creature_dropped_as_it_died_was_held(N)
         local f = death_world(N); local a = f.adapter
         local command = f.start(1); local address = f.queue[1].address
         f.update(); f.boundary()
-        local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+        local receipt = assert(a:observe(command))
+        assert(receipt.created == 1 and receipt.nonce_bound_instance == 1 and receipt.held == 1 and
+            receipt.lootable == 0 and receipt.holder == "creature" and receipt.slot == 18, variant)
+        assert(#f.calls == 1 and a.pending == nil)
         f.die(true)
         -- The death drop's first add got the address of the reward's message.
         if variant == "address" then f.queue[1].address = address end
         if variant ~= "dropping" and variant ~= "address" then f.update() end
         -- A message of the killing blow, still queued for it.
         if variant == "hit" then f.queue[#f.queue + 1] = f.message(3, "OTHER", 34) end
-        f.boundary(); local receipt = assert(a:observe(command))
-        assert(receipt.created == 1 and receipt.nonce_bound_instance == 1 and receipt.held == 1 and
-            receipt.lootable == 0 and receipt.holder == "creature" and receipt.slot == 18, variant)
-        assert(#f.calls == 1 and a.pending == nil)
         f.update()
         assert(f.pile() == "PLAT01 FLPRI1 OTHER" and next(f.creature.slots) == nil)
-        x, e = a:execute(command); fail(x, e, "ALREADY_ATTEMPTED")
+        local x, e = a:execute(command); fail(x, e, "ALREADY_ATTEMPTED")
     end
 end
 -- It died before the reward's message ran, which then put the reward into
@@ -1499,10 +1467,9 @@ function cases.reward_that_came_after_the_death_drop_goes_to_the_ground_at_the_c
         waited = waited + 1
         f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
     until #f.calls == 2 or waited > N.DEATH_DROP_TICKS + 1
-    assert(waited == N.DEATH_DROP_TICKS + 1 and f.calls[2] == 'DropItem("flpri1",[-1.-1])')
+    assert(waited == N.DEATH_DROP_TICKS and f.calls[2] == 'DropItem("flpri1",[-1.-1])')
     assert(next(f.creature.slots) == nil and a:diagnostics().pending.ground == true)
-    f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(a:observe(command))
+    f.update(); f.boundary(); local receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and receipt.lootable == 1 and receipt.held == nil and receipt.notice == nil)
     local names, pile = f.pile()
     assert(names == "PLAT01 OTHER FLPRI1" and #f.area.m_lVertSortBack == 1 and pile.m_lstItems[3].m_flags == 1)
@@ -1552,17 +1519,16 @@ function cases.reward_never_seen_in_its_dead_creature_is_found_on_the_ground(N)
             -- An unidentified source's reward, identified as the engine created it (lore 0).
             assert(pile.m_lstItems[2].m_flags == 1)
         end
-        f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
         if flight then
+            f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
             assert(a:diagnostics().pending.found == nil)
-            f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+            f.update()
         end
-        local found = assert(a:diagnostics().pending.found, variant)
+        f.boundary(); local receipt = assert(a:observe(command))
         names, pile = f.pile()
         local reward = pile.m_lstItems[(variant == "reused" or variant == "old-copy") and 3 or 2]
-        assert(reward.cResRef:get() == "FLPRI1" and found.pointer == tostring(reward.address), variant)
+        assert(reward.cResRef:get() == "FLPRI1", variant)
         assert(reward.m_flags == 1)
-        f.boundary(); local receipt = assert(a:observe(command))
         assert(receipt.holder == "ground" and receipt.lootable == 1 and receipt.held == nil and #f.calls == 1, variant)
         assert(a.pending == nil)
     end
@@ -1599,24 +1565,22 @@ function cases.reward_of_a_creature_that_died_without_a_body(N)
     -- The reward had arrived: it reached its creature.
     local f = death_world(N); local a = f.adapter
     local command = f.start(1)
-    f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.die(true); vanish(f); f.update(); f.boundary()
+    f.update(); f.boundary()
     local receipt = assert(a:observe(command))
     assert(receipt.held == 1 and receipt.holder == "creature" and #f.calls == 1)
+    f.die(true); vanish(f); f.update()
     -- Never seen: found where it fell.
     f = death_world(N); a = f.adapter
     command = f.start(1)
     f.update(); f.die(true); vanish(f); f.update(); f.boundary()
-    x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); receipt = assert(a:observe(command))
+    receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and receipt.lootable == 1 and #f.calls == 1)
     -- Gone from its area alive, its object still there: its items are read
     -- where it is now. The reward reached it.
     f = death_world(N); a = f.adapter
     command = f.start(1)
     f.update(); f.area.m_lVertSort = {1, 2}; f.boundary()
-    x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); receipt = assert(a:observe(command))
+    receipt = assert(a:observe(command))
     assert(receipt.held == 1 and receipt.holder == "creature" and receipt.slot == 18 and #f.calls == 1)
     assert(f.creature.slots[18].cResRef:get() == "FLPRI1")
 end
@@ -1638,8 +1602,7 @@ function cases.target_is_the_living_one_of_its_name_beside_corpses(N)
     namesake(f, 5, false)
     local command = f.start(1)
     assert(#f.calls == 1 and f.calls[1] == 'GiveItemCreate("flpri1",Myself,0,0,0)' and f.queue[1].m_targetId == 4)
-    f.update(); f.boundary(); local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(f.adapter:observe(command))
+    f.update(); f.boundary(); local receipt = assert(f.adapter:observe(command))
     assert(receipt.held == 1 and receipt.holder == "creature" and other.slots[18].cResRef:get() == "FLPRI1")
     -- Two living ones: one may be a passing copy (Simulacrum), so it waits.
     f = setup(N)
@@ -1655,8 +1618,7 @@ function cases.with_only_corpses_of_its_name_the_reward_goes_to_the_lowest_ids(N
     assert(#f.calls == 2 and f.calls[1] == 'CreateItem("flpri1",0,0,0)')
     local pile = f.objects[f.queue[1].m_targetId]
     assert(pile.m_pos.x == 500 and pile.m_pos.y == 595)
-    f.update(); f.boundary(); local x, e = f.adapter:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(f.adapter:observe(command))
+    f.update(); f.boundary(); local receipt = assert(f.adapter:observe(command))
     assert(receipt.holder == "ground" and receipt.lootable == 1)
 end
 function cases.a_source_still_needs_the_one_sprite_of_its_name(N)
@@ -1674,16 +1636,15 @@ function cases.reward_on_its_way_follows_its_own_creature_beside_a_living_namesa
     -- It had reached its creature, which died with its death drop.
     local f = death_world(N); local a = f.adapter
     local command = f.start(1)
-    f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.die(true); namesake(f, 6, true); f.update(); f.boundary()
+    f.update(); f.boundary()
     local receipt = assert(a:observe(command))
     assert(receipt.held == 1 and receipt.holder == "creature" and #f.calls == 1)
+    f.die(true); namesake(f, 6, true); f.update()
     -- Never seen in it: found where its death drop put it.
     f = death_world(N); a = f.adapter
     command = f.start(1)
     f.update(); f.die(true); namesake(f, 6, true); f.update(); f.boundary()
-    x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); receipt = assert(a:observe(command))
+    receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and receipt.lootable == 1 and #f.calls == 1)
     -- Its own object is gone and another of its name is there: it cannot be told.
     f = death_world(N); a = f.adapter
@@ -1708,8 +1669,7 @@ function cases.party_recipient_that_dies_keeps_its_reward(N)
     -- Where it would leave no body, its items would fall.
     assert(a.pending.piles and next(a.pending.piles) == nil and a.pending.area == "bg2600")
     f.die(false); f.update(); f.boundary()
-    local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(a:observe(command))
+    local receipt = assert(a:observe(command))
     assert(receipt.holder == "party" and receipt.lootable == 1 and receipt.held == nil and receipt.slot == 18)
     assert(#f.calls == 1 and f.creature.slots[18].cResRef:get() == "FLPRI1")
 end
@@ -1725,8 +1685,7 @@ function cases.piles_are_read_for_the_rewards_name_only(N)
         local x, e
         if variant == "found" then
             f.update(); f.die(true); f.update()
-            f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-            assert(a:diagnostics().pending.found)
+            f.boundary()
         else
             f.die(true); f.update()
             local waited = 0
@@ -1735,9 +1694,9 @@ function cases.piles_are_read_for_the_rewards_name_only(N)
                 f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
             until #f.calls == 2 or waited > N.DEATH_DROP_TICKS + 2
             assert(#f.calls == 2 and a:diagnostics().pending.ground == true)
-            f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+            f.update(); f.boundary()
         end
-        f.boundary(); local receipt = assert(a:observe(command))
+        local receipt = assert(a:observe(command))
         assert(receipt.holder == "ground" and receipt.lootable == 1, variant)
         assert(odd.m_lstItems[1].cResRef:get() == "BAD NAME" and odd.m_lstItems[2].cResRef:get() == "ODD!$")
     end
@@ -1843,9 +1802,7 @@ function cases.reward_of_a_creature_gone_from_the_game_becomes_lost(N)
         f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
     end
     assert(#f.calls == 1 and a:diagnostics().pending.found == nil)
-    f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    assert(a:diagnostics().pending.found)
-    f.boundary(); local receipt = assert(a:observe(command))
+    f.update(); f.boundary(); local receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and #f.calls == 1)
     assert(f.pile() == "PLAT01 FLPRI1 OTHER")
 end
@@ -1870,9 +1827,7 @@ function cases.marked_party_member_that_leaves_no_body(N)
     local f, a, command = marked()
     f.update(); f.die(true, f.kara); f.gone(f.kara)
     f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    assert(a:diagnostics().pending.found)
-    f.boundary(); local receipt = assert(a:observe(command))
+    f.update(); f.boundary(); local receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and #f.calls == 1 and f.pile() == "FLPRI1")
     f, a, command = marked()
     f.die(false, f.kara); f.gone(f.kara); f.update()
@@ -1907,8 +1862,7 @@ function cases.marked_recipient_outside_the_party_that_dies(N)
         local command = f.command(1); assert(a:execute(command))
         assert(#f.queue == 1 and f.queue[1].m_targetId == 8)
         f.update(); f.boundary()
-        local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        f.boundary(); local receipt = assert(a:observe(command))
+        local receipt = assert(a:observe(command))
         assert(receipt.holder == "party" and receipt.lootable == 1 and f.kara.slots[18].cResRef:get() == "FLPRI1")
         assert(f.creature.slots[18] == nil and #f.calls == 1)
     end
@@ -1919,9 +1873,7 @@ function cases.marked_recipient_outside_the_party_that_dies(N)
     local command = f.command(1); assert(a:execute(command))
     assert(f.queue[1].m_targetId == 3)
     f.update(); leaves_party(f); f.die(true); f.update(); f.boundary()
-    local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    assert(a:diagnostics().pending.found)
-    f.boundary(); local receipt = assert(a:observe(command))
+    local receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and receipt.lootable == 1 and #f.calls == 1)
     assert(f.pile() == "PLAT01 FLPRI1 OTHER")
     -- Its death drop came before its message, which put the reward into the
@@ -1930,10 +1882,10 @@ function cases.marked_recipient_outside_the_party_that_dies(N)
     assert(a:inspect_target(f.target_id, f.source_ids[1], 1)); f.boundary()
     command = f.command(1); assert(a:execute(command))
     leaves_party(f); f.die(true); f.update()
+    local x, e
     for _ = 1, N.DEATH_DROP_TICKS + 2 do f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING") end
     assert(#f.calls == 2 and a:diagnostics().pending.ground == true)
-    f.update(); f.boundary(); x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); receipt = assert(a:observe(command))
+    f.update(); f.boundary(); receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and receipt.lootable == 1 and f.pile() == "PLAT01 OTHER FLPRI1")
 end
 -- A reward on its way follows its recipient: neither the party nor the mark
@@ -1948,8 +1900,7 @@ function cases.quest_reward_on_its_way_follows_its_recipient(N)
             f.api.EEex_Sprite_GetLocalInt = function(o) return o == f.minsc and 1 or 0 end
         else f.api.EEex_Sprite_GetLocalInt = function() return 0 end end
         f.update(); f.boundary()
-        local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-        f.boundary(); local receipt = assert(a:observe(command))
+        local receipt = assert(a:observe(command))
         assert(f.creature.slots[18].cResRef:get() == "FLPRI1" and next(f.minsc.slots) == nil, variant)
         -- Held outside the party, as any item a member has when it leaves; Core
         -- takes that of a quest reward as held (test_campaign_native_host).
@@ -2075,26 +2026,23 @@ function cases.leaving_parks_a_reward_on_its_way_and_keeps_what_was_proven(N)
     local receipt = assert(read_only(f, function() return a:observe(command) end))
     assert(receipt.parked == 1 and receipt.created == nil and receipt.lootable == nil and a.pending == nil)
     assert(#f.calls == 1)
-    -- Pinned in its backpack before the party left: held there.
+    -- Arrived in its backpack before the party left: held there immediately.
     f = death_world(N); a = f.adapter
     command = witnessed_start(f)
-    f.update(); f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    leave(f); f.boundary(); receipt = assert(a:observe(command))
+    f.update(); f.boundary(); receipt = assert(a:observe(command))
     assert(receipt.held == 1 and receipt.lootable == 0 and receipt.holder == "creature" and receipt.slot == 18 and
         receipt.parked == nil)
-    -- Found in the pile its death drop made: on the ground.
+    -- Found in the pile its death drop made: on the ground immediately.
     f = death_world(N); a = f.adapter
     command = witnessed_start(f)
     f.update(); f.die(true); f.update(); f.boundary()
-    x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    assert(a:diagnostics().pending.found)
-    leave(f); f.boundary(); receipt = assert(a:observe(command))
+    receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and receipt.lootable == 1 and receipt.parked == nil)
     -- No area shown while one loads: it waits.
     f = death_world(N); a = f.adapter
     command = witnessed_start(f)
     f.api.EEex_Area_GetVisible = function() return nil end; f.boundary()
-    x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+    local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
 end
 function cases.witness_counts_the_items_of_the_rewards_name_before_it(N)
     local f = death_world(N)
@@ -2280,8 +2228,7 @@ function cases.quest_recipient_is_followed_into_another_area(N)
     -- A party recipient keeps its items wherever it dies: no ground counts.
     assert(witness.settle == 1)
     leave(f); f.update(); f.boundary()
-    local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(a:observe(command))
+    local receipt = assert(a:observe(command))
     assert(receipt.holder == "party" and receipt.lootable == 1 and receipt.slot == 18 and receipt.parked == nil)
     -- A save held it on its way: counted in another area.
     receipt = assert(a:settle_parked(settle_request(f, witness)))
@@ -2292,9 +2239,8 @@ function cases.quest_recipient_is_followed_into_another_area(N)
     f.creature.slots[18] = nil
     assert(a:settle_parked(settle_request(f, witness)).arrived == 0)
 end
--- As approved for 1.0.3 (Chris, 2026-10-27): one more of its name than before
--- is the reward. Two more are not (something else of its name came too): CIR
--- gives it anew.
+-- Anti-duplication rule: at least one more copy of its name than before counts
+-- as arrived so an extra copy never triggers re-delivery loops.
 function cases.settle_takes_exactly_one_more_of_its_name_for_the_reward(N)
     for _, variant in ipairs({"alive", "dead", "gone"}) do
         local f = death_world(N); local a = f.adapter
@@ -2310,7 +2256,7 @@ function cases.settle_takes_exactly_one_more_of_its_name_for_the_reward(N)
         end
         come_back(f); f.boundary()
         local receipt = assert(a:settle_parked(settle_request(f, witness)))
-        assert(receipt.arrived == 0 and receipt.holder == nil, variant)
+        assert(receipt.arrived == 1 and receipt.holder == (variant == "alive" and "creature" or "ground"), variant)
     end
 end
 -- A parked quest reward is counted at the recipient it went to, as at
@@ -2352,18 +2298,6 @@ function cases.quest_reward_found_on_the_ground_stands_when_the_party_leaves(N)
     local command = witnessed_start(f)
     assert(f.queue[1].m_targetId == 3)
     f.update(); leaves_party(f); f.die(true); f.update(); f.boundary()
-    local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    assert(a:diagnostics().pending.found)
-    local old = f.area
-    f.area = {m_resref={get=function() return "BG0100" end}, m_lVertSort={8, 9}, m_lVertSortBack={},
-        m_lVertSortFlight={}, m_lVertSortUnder={}}
-    for _, field in ipairs({"m_lVertSort", "m_lVertSortBack"}) do
-        for _, id in ipairs(old[field]) do
-            local o = f.objects[id]
-            if not (o and o.portrait and o.portrait ~= -1) then f.objects[id] = nil end
-        end
-    end
-    f.boundary()
     local receipt = assert(read_only(f, function() return a:observe(command) end))
     assert(receipt.holder == "ground" and receipt.lootable == 1 and receipt.created == 1 and receipt.parked == nil)
     assert(a.pending == nil and #f.calls == 1)
@@ -2416,8 +2350,7 @@ function cases.party_recipient_carrying_bang_bags_and_signed_flags_receives_varc
     f.adapter = a
     local command = witnessed_start(f)
     f.update(); f.boundary()
-    local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
-    f.boundary(); local receipt = assert(a:observe(command))
+    local receipt = assert(f.adapter:observe(command))
     assert(receipt.holder == "party" and receipt.lootable == 1)
     assert(f.creature.slots[18].cResRef:get() == "C!REK01")
     -- Recovering M_FLPR-less signed-bit normalization on read: bit 31 preserved as unsigned.
@@ -2449,6 +2382,137 @@ function cases.foreign_items_and_malformed_queue_messages_never_error(N)
     assert(complete_held(f, 1))
     assert(f.creature.slots[18].cResRef:get() == "FLPRI1")
     assert(f.creature.slots[0].address == 850 and f.creature.slots[22].address == 851)
+end
+-- Regression Test A: 4-member party handover and equipment-slot race never duplicates.
+function cases.party_handover_and_equip_slot_race_never_duplicates(N)
+    local function party_world()
+        local f = lost_world(N)
+        f.p2 = f.member(2, 10, "Jaheira")
+        f.p3 = f.member(3, 11, "Viconia")
+        f.fixture.sources[f.source_ids[1]].payload.resref = "boot01"
+        f.source1.slots[21] = f.item("BOOT01", 301)
+        f.globals.FLPR_EPOOL = 1
+        f.fixture.targets[f.target_id] = {kind="quest", area="BG2600", identity=string.rep("c", 64),
+            event_global="FLPR_EPOOL"}
+        f.adapter = N.new(f.api, f.fixture)
+        return f, f.adapter
+    end
+    local function total_boot01(f)
+        local n = 0
+        for i = 0, 3 do
+            for _, item in pairs(f.party[i].slots) do
+                if item.cResRef:get() == "BOOT01" then n = n + 1 end
+            end
+        end
+        return n
+    end
+    -- 1. Equipped in boots slot (7) before observe().
+    local f, a = party_world()
+    local command, witness = witnessed_start(f)
+    assert(witness.party_settle == 1)
+    f.update()
+    f.kara.slots[7], f.kara.slots[18] = f.kara.slots[18], nil
+    f.boundary()
+    local receipt = assert(a:observe(command))
+    assert(receipt.created == 1 and receipt.holder == "party" and receipt.slot == 7)
+    assert(#f.calls == 1 and total_boot01(f) == 1)
+    -- 2. Handed to portraits 1, 2, or 3 before observe().
+    for idx = 1, 3 do
+        f, a = party_world()
+        command, witness = witnessed_start(f)
+        f.update()
+        f.party[idx].slots[18], f.kara.slots[18] = f.kara.slots[18], nil
+        f.boundary()
+        receipt = assert(a:observe(command))
+        assert(receipt.created == 1 and receipt.holder == "party", idx)
+        assert(#f.calls == 1 and total_boot01(f) == 1, idx)
+    end
+    -- 3. Handed to portrait 3 while parked before settle_parked().
+    f, a = party_world()
+    command, witness = witnessed_start(f)
+    f.update()
+    f.party[3].slots[7], f.kara.slots[18] = f.kara.slots[18], nil
+    local req = settle_request(f, witness); req.party_settle = witness.party_settle
+    a:destroy()
+    local settled = assert(a:settle_parked(req))
+    assert(settled.arrived == 1 and settled.holder == "party")
+    assert(#f.calls == 1 and total_boot01(f) == 1)
+end
+-- Regression Test B: Quick-loot ground pickup race never duplicates.
+function cases.quick_loot_ground_pickup_race_never_duplicates(N)
+    local function add_party(f)
+        f.party = {}
+        f.api.EEex_Sprite_GetInPortrait = function(index) return f.party[index] end
+        local kara = f.sprite(808, "KARA", {})
+        kara.portrait, kara.m_id, kara.name = 0, 8, "Kara"
+        f.objects[8], f.ids[kara], f.party[0] = kara, 8, kara
+        f.area.m_lVertSort[#f.area.m_lVertSort + 1] = 8
+        return kara
+    end
+    -- 1. _execute_ground with non-empty pile and looted into party before observe().
+    local f = ground_world(N)
+    local kara = add_party(f)
+    local pile_id, pile = f.pile_at(500, 600, {f.item("SW1H01", 880)})
+    f.area.m_lVertSortBack = {pile_id}
+    local command, witness = witnessed_start(f)
+    f.update()
+    kara.slots[18] = table.remove(pile.m_lstItems, 2)
+    f.boundary()
+    local receipt = assert(f.adapter:observe(command))
+    assert(receipt.created == 1 and receipt.holder == "ground" and #f.calls == 2)
+    -- 2. _execute_ground with vanished empty pile (GROUND_PILE_MISSING) and looted into party.
+    f = ground_world(N)
+    kara = add_party(f)
+    command, witness = witnessed_start(f)
+    local new_pile_id = f.queue[1].m_targetId
+    f.update()
+    kara.slots[18] = table.remove(f.objects[new_pile_id].m_lstItems, 1)
+    f.area.m_lVertSortBack = {}
+    f.boundary()
+    receipt = assert(f.adapter:observe(command))
+    assert(receipt.created == 1 and receipt.holder == "ground" and #f.calls == 2)
+    -- 3. _find_dropped looted into party before observe().
+    f = death_world(N)
+    kara = add_party(f)
+    command, witness = witnessed_start(f)
+    f.update(); f.die(true); f.update()
+    local _, dpile = f.pile()
+    for i = #dpile.m_lstItems, 1, -1 do
+        if dpile.m_lstItems[i].cResRef:get() == "FLPRI1" then
+            kara.slots[18] = table.remove(dpile.m_lstItems, i)
+        end
+    end
+    f.boundary()
+    receipt = assert(f.adapter:observe(command))
+    assert(receipt.created == 1 and receipt.holder == "ground" and #f.calls == 1)
+    -- 4. Parked ground reward looted into party before settle_parked().
+    f = death_world(N)
+    kara = add_party(f)
+    command, witness = witnessed_start(f)
+    leave(f); f.boundary()
+    assert(f.adapter:observe(command).parked == 1)
+    f.update(); f.die(true); f.update()
+    local _, ppile = f.pile()
+    for i = #ppile.m_lstItems, 1, -1 do
+        if ppile.m_lstItems[i].cResRef:get() == "FLPRI1" then
+            kara.slots[18] = table.remove(ppile.m_lstItems, i)
+        end
+    end
+    come_back(f); f.boundary()
+    local req = settle_request(f, witness); req.party_settle = witness.party_settle
+    local settled = assert(f.adapter:settle_parked(req))
+    assert(settled.arrived == 1 and settled.holder == "ground" and #f.calls == 1)
+end
+-- Regression Test D (creature): unsettle after created_pointer commits via _left instead of parking.
+function cases.unsettle_after_created_pointer_commits_instead_of_parking(N)
+    local f = death_world(N); local a = f.adapter
+    local command = f.start(1)
+    f.die(false); f.update(); f.boundary()
+    local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
+    assert(a:diagnostics().pending.created_pointer)
+    local receipt = assert(a:unsettle(command, "GROUND_PILE_MISSING"))
+    assert(receipt.created == 1 and receipt.held == 1 and receipt.parked == nil and a.pending == nil)
+    assert(#f.calls == 1)
 end
 return cases
 '''

@@ -241,8 +241,6 @@ struct Compiler<'a> {
     creature_items: HashMap<String, usize>,
     /// The sources of each item in each owner, of any kind.
     owner_items: HashMap<String, usize>,
-    /// The actors placed from each creature template, in world order.
-    template_actors: HashMap<String, Vec<&'a Value>>,
     /// The reward routes, looked at once per compile.
     routes: Option<Arc<RewardRoutes>>,
     /// The campaign's sources and targets, and its randomization rules.
@@ -1068,41 +1066,27 @@ impl<'a> Compiler<'a> {
             self.sources.insert(identity, endpoint);
         } else {
             if kind == "cre-template" {
-                let actors: Vec<&'a Value> =
-                    self.template_actors.get(&key_part(Some(&Value::from(resource)))).cloned().unwrap_or_default();
-                let fallback = actors.len() != 1
-                    || Self::count(&self.selected_owners, resource) > 1
-                    || Self::count(
-                        &self.actor_names,
-                        &tuple_key(&[
-                            key_part(actors[0].get("resource")),
-                            name_part(&lower_name(actor_name(self.world, self.index, actors[0]))?),
-                        ]),
-                    ) != 1;
-                if fallback {
-                    let replacement = replacement_of(selected);
-                    let slots = list(record.at("slots")?);
-                    let ok = slots.len() == 1 && (in_inventory(&slots[0]) || replacement.is_some());
-                    require(ok, || {
-                        format!("Equipped creature source needs explicit replacement equipment (or blank): {identity}")
-                    })?;
-                    let mut endpoint = crate::dict! {
-                        "kind" => "guarded-template", "creature_resource" => resource,
-                        "payload" => payload(record)?, "identity" => source_identity()?,
-                    };
-                    if let Some(replacement) = replacement.filter(|replacement| replacement.truthy()) {
-                        let resref = replacement.at("resref")?;
-                        endpoint.insert("replacement", resref.clone());
-                        if !resref.py_eq(&Value::from("blank")) {
-                            self.use_resource(&format!("itm:{}", py_str(resref)))?;
-                        }
+                let replacement = replacement_of(selected);
+                let slots = list(record.at("slots")?);
+                let ok = slots.len() == 1 && (in_inventory(&slots[0]) || replacement.is_some());
+                require(ok, || {
+                    format!("Equipped creature source needs explicit replacement equipment (or blank): {identity}")
+                })?;
+                let mut endpoint = crate::dict! {
+                    "kind" => "guarded-template", "creature_resource" => resource,
+                    "payload" => payload(record)?, "identity" => source_identity()?,
+                };
+                if let Some(replacement) = replacement.filter(|replacement| replacement.truthy()) {
+                    let resref = replacement.at("resref")?;
+                    endpoint.insert("replacement", resref.clone());
+                    if !resref.py_eq(&Value::from("blank")) {
+                        self.use_resource(&format!("itm:{}", py_str(resref)))?;
                     }
-                    self.sources.insert(identity, endpoint);
-                    self.use_resource(resource)?;
-                    self.use_resource(&item_resource)?;
-                    return Ok(());
                 }
-                owner = actors[0];
+                self.sources.insert(identity, endpoint);
+                self.use_resource(resource)?;
+                self.use_resource(&item_resource)?;
+                return Ok(());
             } else {
                 let owner_id = source.at("owner")?;
                 owner = owner_id
@@ -1860,7 +1844,6 @@ pub fn compile(
         template_records: HashMap::new(),
         creature_items: HashMap::new(),
         owner_items: HashMap::new(),
-        template_actors: HashMap::new(),
         routes: None,
         manifest_sources,
         manifest_targets,
@@ -1954,12 +1937,6 @@ pub fn compile(
     for source in rows(world, "sources") {
         let key = tuple_key(&[key_part(Some(source.at("owner")?)), key_part(Some(source.at("item")?))]);
         *compiler.owner_items.entry(key).or_insert(0) += 1;
-    }
-    for target in rows(world, "targets") {
-        if target.get("kind").and_then(Value::as_str) == Some("actor") {
-            let template = target.get("selector").and_then(|selector| selector.get("template_resource"));
-            compiler.template_actors.entry(key_part(template)).or_default().push(target);
-        }
     }
 
     for selected in manifest_sources {

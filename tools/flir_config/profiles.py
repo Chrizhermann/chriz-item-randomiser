@@ -90,14 +90,26 @@ def read_json(path: Path) -> dict:
         raise ProfileError(f"Invalid JSON in {path.name}: {exc}") from exc
     if not isinstance(result, dict):
         raise ProfileError("Expected a JSON object")
-    pending = [result]
+    pending: list[tuple[Any, int]] = [(result, 1)]
     while pending:
-        current = pending.pop()
+        current, depth = pending.pop()
         if isinstance(current, dict):
-            pending.extend(current.keys())
-            pending.extend(current.values())
+            if depth > 980:
+                raise ProfileError(
+                    f"Invalid JSON in {path.name}: maximum recursion depth exceeded "
+                    "while decoding a JSON object from a unicode string"
+                )
+            for key, value in current.items():
+                pending.append((key, depth + 1))
+                pending.append((value, depth + 1))
         elif isinstance(current, list):
-            pending.extend(current)
+            if depth > 980:
+                raise ProfileError(
+                    f"Invalid JSON in {path.name}: maximum recursion depth exceeded "
+                    "while decoding a JSON array from a unicode string"
+                )
+            for item in current:
+                pending.append((item, depth + 1))
         elif isinstance(current, str):
             try:
                 current.encode("utf-8")

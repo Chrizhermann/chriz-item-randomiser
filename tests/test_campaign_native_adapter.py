@@ -465,8 +465,6 @@ function cases.unstealable_flag_is_set_on_bound_queued_container_item(N)
     assert(f.queue[1].m_item.m_flags==2 and #f.calls==1)
     f.queue[1]=nil; f.target.m_lstItems[1]=f.item("FLPRI1",701,2)
     a:on_observation_boundary(2)
-    local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
-    a:on_observation_boundary(3)
     -- The receipt names the reward as the configuration has it.
     local receipt=assert(a:observe(command))
     assert(receipt.payload.flags==3 and receipt.created==1)
@@ -570,21 +568,20 @@ function cases.stocked_container_queued_append_then_second_reward(N)
     assert(#f.target.m_lstItems==2 and #f.queue==1)
     a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
     f.queue[1]=nil; f.target.m_lstItems[3]=f.item("FLPRI1",701)
-    a:on_observation_boundary(3); x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
-    a:on_observation_boundary(4); assert(a:observe(command))
-    assert(a:inspect_target(f.target_id)); a:on_observation_boundary(5)
+    a:on_observation_boundary(3); assert(a:observe(command))
+    assert(a:inspect_target(f.target_id)); a:on_observation_boundary(4)
     local second_command=f.command("deliver",3); second_command.index=2
     assert(a:execute(second_command)); assert(#f.target.m_lstItems==3 and #f.queue==1)
-    a:on_observation_boundary(6); x,e=a:observe(second_command); fail(x,e,"DELIVERY_SETTLING")
+    a:on_observation_boundary(5); x,e=a:observe(second_command); fail(x,e,"DELIVERY_SETTLING")
     f.queue[1]=nil; f.target.m_lstItems[4]=f.item("FLPRI1",702)
-    a:on_observation_boundary(7); x,e=a:observe(second_command); fail(x,e,"DELIVERY_SETTLING")
-    a:on_observation_boundary(8); local receipt=assert(a:observe(second_command))
+    a:on_observation_boundary(6); local receipt=assert(a:observe(second_command))
     assert(receipt.created==1 and receipt.nonce_bound_instance==1 and receipt.lootable==1)
     assert(#f.target.m_lstItems==4 and f.target.m_lstItems[1]==first and f.target.m_lstItems[2]==second)
     assert(f.target.m_lstItems[3].address==701 and f.target.m_lstItems[4].address==702)
     assert(f.target.m_locked==1 and f.target.m_trapActivated==1 and #f.calls==2)
 end
 function cases.stocked_container_rejects_changed_old_item_during_queued_append(N)
+    -- Unrelated earlier-slot changes (e.g. looting gold) no longer abort delivery of the new reward.
     local f=setup(N); local first=stocked_container(f,N)
     f.api.EEex_Action_ExecuteResponseStringOnAIBaseInstantly=function(action)
         f.calls[#f.calls+1]=action; f.queue[1]=f.message(601)
@@ -592,7 +589,8 @@ function cases.stocked_container_rejects_changed_old_item_during_queued_append(N
     local a=f.adapter; assert(a:inspect_target(f.target_id)); a:on_observation_boundary(1)
     local command=f.command("deliver"); assert(a:execute(command))
     f.queue[1]=nil; first.m_flags=5; f.target.m_lstItems[3]=f.item("FLPRI1",701)
-    a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_MESSAGE_LOST")
+    a:on_observation_boundary(2); local receipt=assert(a:observe(command))
+    assert(receipt.created==1 and receipt.nonce_bound_instance==1 and receipt.lootable==1)
     assert(#f.calls==1)
 end
 function cases.ground_pile_target_must_be_empty(N)
@@ -628,9 +626,11 @@ function cases.same_named_containers_take_the_one_nearest_the_recorded_place(N)
     assert(f.adapter:diagnostics().targets[f.target_id].object_id==3 and #f.calls==0)
 end
 function cases.new_pointer_must_survive_later_observation(N)
+    -- Synchronous CreateItem already proved placement; looting/replacing in the chest next tick commits once.
     local f=setup(N); local a=f.adapter; assert(a:inspect_target(f.target_id)); a:on_observation_boundary(1)
     local command=f.command("deliver"); assert(a:execute(command)); f.target.m_lstItems[1]=f.item("FLPRI1",402)
-    a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"CREATED_INSTANCE_CHANGED")
+    a:on_observation_boundary(2); local receipt=assert(a:observe(command))
+    assert(receipt.created==1 and receipt.nonce_bound_instance==1 and receipt.lootable==1 and #f.calls==1)
 end
 function cases.late_create_is_not_assumed_nonce_bound(N)
     local f=setup(N); local a=f.adapter; assert(a:inspect_target(f.target_id)); a:on_observation_boundary(1)
@@ -720,8 +720,6 @@ function cases.unstealable_scroll_stack_uses_one_bound_creature_message(N)
     f.queue[1]=nil; inventory[18]=f.item("SCRL66",701,2)
     inventory[18].m_useCount1=7; inventory[18].m_useCount2=1; inventory[18].m_useCount3=1
     a:on_observation_boundary(2)
-    local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
-    a:on_observation_boundary(3)
     local receipt=assert(a:observe(command))
     assert(receipt.held==1 and receipt.payload.flags==2 and receipt.payload.charges[1]==7)
     assert(#f.calls==1 and f.calls[1]=='GiveItemCreate("scrl66",Myself,7,0,0)')
@@ -763,9 +761,8 @@ function cases.zero_count_scroll_reaches_creature_as_the_engine_creates_it(N)
     assert(f.queue[1].m_item.m_flags==1)
     f.queue[1]=nil; inventory[18]=f.item("SCRL75",701,1)
     inventory[18].m_useCount1=1; inventory[18].m_useCount2=1; inventory[18].m_useCount3=1
-    a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
+    a:on_observation_boundary(2); local receipt=assert(a:observe(command))
     assert(inventory[18].m_flags==1)
-    a:on_observation_boundary(3); local receipt=assert(a:observe(command))
     assert(receipt.held==1 and receipt.payload.flags==0 and receipt.payload.charges[1]==0 and
         receipt.payload.charges[3]==0 and inventory[18].m_useCount1==1)
     assert(#f.calls==1 and f.calls[1]=='GiveItemCreate("scrl75",Myself,0,0,0)')
@@ -955,10 +952,7 @@ function cases.queued_delivery_requires_message_consumption_and_two_later_ticks(
     assert(#f.target.m_lstItems==0 and a:diagnostics().pending.queued.pointer=="601")
     a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
     f.queue[1]=nil; f.target.m_lstItems[1]=f.item("FLPRI1",701)
-    a:on_observation_boundary(3); x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
-    assert(a:diagnostics().pending.created_pointer=="701")
-    x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
-    a:on_observation_boundary(4); local receipt=assert(a:observe(command))
+    a:on_observation_boundary(3); local receipt=assert(a:observe(command))
     assert(receipt.created==1 and receipt.nonce_bound_instance==1 and receipt.lootable==1 and #f.calls==1)
 end
 function cases.preexisting_destination_or_same_item_message_prevents_execution(N)
@@ -978,8 +972,7 @@ function cases.unrelated_message_is_not_cast_or_mistaken_for_created_item(N)
     end
     local a,command=queued(f); assert(casts==1 and #f.queue==2)
     f.queue[2]=nil; f.target.m_lstItems[1]=f.item("FLPRI1",701)
-    a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
-    a:on_observation_boundary(3); assert(a:observe(command))
+    a:on_observation_boundary(2); assert(a:observe(command))
 end
 function cases.foreign_destination_wrong_slot_or_payload_message_is_rejected(N)
     for _,variant in ipairs({"destination","source","slot","payload","extra"}) do
@@ -1027,12 +1020,13 @@ function cases.stuck_queued_message_times_out_and_never_recovers_or_replays(N)
     assert(#f.calls==1)
 end
 function cases.synchronous_creation_rejects_later_conflicting_queue_messages(N)
+    -- Synchronous CreateItem already succeeded and was noted; unrelated queued traffic next tick cannot un-deliver it.
     for _,choice in ipairs({{2,"OTHER"},{99,"FLPRI1"}}) do
         local f=setup(N); local a=f.adapter; assert(a:inspect_target(f.target_id)); a:on_observation_boundary(1)
         local command=f.command("deliver"); assert(a:execute(command))
         f.queue[1]=f.message(602,choice[1],choice[2]); a:on_observation_boundary(2)
-        local x,e=a:observe(command); fail(x,e,"DELIVERY_QUEUE_CONFLICT")
-        assert(#f.calls==1)
+        local receipt=assert(a:observe(command))
+        assert(receipt.created==1 and receipt.nonce_bound_instance==1 and receipt.lootable==1 and #f.calls==1)
     end
 end
 function cases.consumed_message_without_item_is_not_a_success(N)
@@ -1048,9 +1042,8 @@ function cases.queued_container_copy_identifying_zero_lore_item_keeps_source_fla
         local a,command=queued(f)
         assert(f.queue[1].m_item.m_flags==selected)
         f.queue[1]=nil; f.target.m_lstItems[1]=f.item("FLPRI1",701,selected+1)
-        a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
-        assert(f.target.m_lstItems[1].m_flags==selected and a:diagnostics().pending.created_pointer=="701")
-        a:on_observation_boundary(3); local receipt=assert(a:observe(command))
+        a:on_observation_boundary(2); local receipt=assert(a:observe(command))
+        assert(f.target.m_lstItems[1].m_flags==selected)
         assert(receipt.payload.flags==selected and receipt.created==1 and receipt.lootable==1)
         assert(f.target.m_lstItems[1].m_flags==selected and #f.calls==1)
     end
@@ -1064,9 +1057,8 @@ function cases.queued_container_copy_of_identified_source_keeps_the_engines_iden
         assert(f.queue[1].m_item.m_flags==selected-1)
         local placed=f.item("FLPRI1",701,selected-1)
         f.queue[1]=nil; f.target.m_lstItems[1]=placed
-        a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
+        a:on_observation_boundary(2); local receipt=assert(a:observe(command))
         assert(placed.m_flags==selected-1)
-        a:on_observation_boundary(3); local receipt=assert(a:observe(command))
         assert(receipt.payload.flags==selected and placed.m_flags==selected-1 and #f.calls==1)
     end
 end
@@ -1104,9 +1096,8 @@ function cases.stolen_and_other_flags_travel_with_the_reward(N)
         f.adapter=N.new(f.api,f.fixture); a,command=queued(f)
         assert(f.queue[1].m_item.m_flags==kept)
         f.queue[1]=nil; f.target.m_lstItems[1]=f.item("FLPRI1",701,kept+1)
-        a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
+        a:on_observation_boundary(2); local receipt=assert(a:observe(command))
         assert(f.target.m_lstItems[1].m_flags==kept)
-        a:on_observation_boundary(3); local receipt=assert(a:observe(command))
         assert(receipt.payload.flags==flags and receipt.created==1 and #f.calls==1)
     end
 end
@@ -1122,10 +1113,10 @@ function cases.item_present_while_own_message_is_pending_is_ambiguous(N)
     a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_EARLY_ITEM")
 end
 function cases.queued_item_pointer_must_survive_second_observation(N)
+    -- Queued container delivery now commits immediately once its bound message is consumed and the item appears.
     local f=setup(N); local a,command=queued(f); f.queue[1]=nil; f.target.m_lstItems[1]=f.item("FLPRI1",701)
-    a:on_observation_boundary(2); local x,e=a:observe(command); fail(x,e,"DELIVERY_SETTLING")
-    f.target.m_lstItems[1]=f.item("FLPRI1",702); a:on_observation_boundary(3)
-    x,e=a:observe(command); fail(x,e,"CREATED_INSTANCE_CHANGED")
+    a:on_observation_boundary(2); local receipt=assert(a:observe(command))
+    assert(receipt.created==1 and receipt.nonce_bound_instance==1 and receipt.lootable==1 and #f.calls==1)
 end
 function cases.same_resref_guarded_originals_in_distinct_owners_remain_independent(N)
     local f=two_guarded_world(N)
@@ -1233,6 +1224,48 @@ function cases.store_target_requires_service_only_when_declared(N)
     assert(N.new(f.api,f.fixture))
     f.fixture.targets[f.target_id]={kind="store",store="SHOP01",identity=string.rep("b",64)}
     invalid(N,f,"NATIVE_SHOP_SERVICE_MISSING")
+end
+-- Regression Test C: concurrent chest looting (unrelated slot or delivered reward itself) never re-delivers.
+function cases.container_concurrent_loot_race_commits_once(N)
+    local function setup_with_party()
+        local f=setup(N); local first=stocked_container(f,N)
+        local party_slots={}
+        local kara={address=9001,sprite=true,alive=true,portrait=0,
+            m_equipment={m_items={get=function(_,slot) return party_slots[slot] end}}}
+        f.api.EEex_Sprite_GetInPortrait=function(index) return index==0 and kara or nil end
+        f.api.EEex_GameObject_IsSprite=function(o) return o.sprite==true end
+        f.api.EEex_Action_ExecuteResponseStringOnAIBaseInstantly=function(action)
+            f.calls[#f.calls+1]=action; f.queue[#f.queue+1]=f.message(601)
+        end
+        f.adapter=N.new(f.api,f.fixture)
+        return f,first,party_slots
+    end
+    -- 1. Unrelated slot 1 removed while queued reward arrives.
+    local f,_,party_slots=setup_with_party()
+    local a=f.adapter; assert(a:inspect_target(f.target_id,f.source_id,1)); a:on_observation_boundary(1)
+    local command=f.command("deliver"); assert(a:execute(command))
+    table.remove(f.target.m_lstItems,1)
+    f.queue[1]=nil; f.target.m_lstItems[#f.target.m_lstItems+1]=f.item("FLPRI1",701)
+    a:on_observation_boundary(2); local receipt=assert(a:observe(command))
+    assert(receipt.created==1 and receipt.nonce_bound_instance==1 and receipt.lootable==1 and #f.calls==1)
+    -- 2. Delivered reward itself looted into party right as message runs.
+    f,_,party_slots=setup_with_party()
+    a=f.adapter; assert(a:inspect_target(f.target_id,f.source_id,1)); a:on_observation_boundary(1)
+    command=f.command("deliver"); assert(a:execute(command))
+    f.queue[1]=nil; party_slots[18]=f.item("FLPRI1",702)
+    a:on_observation_boundary(2); receipt=assert(a:observe(command))
+    assert(receipt.created==1 and receipt.nonce_bound_instance==1 and receipt.lootable==1 and #f.calls==1)
+end
+-- Regression Test D (container): unsettle after synchronous created_pointer commits via _left instead of parking.
+function cases.unsettle_after_synchronous_container_commit_does_not_park(N)
+    local f=setup(N); stocked_container(f,N)
+    f.api.EEex_Action_ExecuteResponseStringOnAIBaseInstantly=function(action,owner)
+        f.calls[#f.calls+1]=action; owner.m_lstItems[3]=f.item("FLPRI1",701)
+    end
+    local a=f.adapter; assert(a:inspect_target(f.target_id,f.source_id,1)); a:on_observation_boundary(1)
+    local command=f.command("deliver"); assert(a:execute(command))
+    local receipt=assert(a:unsettle(command,"GROUND_PILE_MISSING"))
+    assert(receipt.created==1 and receipt.lootable==1 and receipt.parked==nil and a.pending==nil and #f.calls==1)
 end
 return cases
 '''

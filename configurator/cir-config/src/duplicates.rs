@@ -252,7 +252,7 @@ mod tests {
     fn shipped_tables_are_item_randomisers() {
         // The reference's test_shipped_tables_are_item_randomisers.
         let (bg1, bg2) = (table("bg1").unwrap(), table("bg2").unwrap());
-        assert_eq!((bg1.len(), bg2.len()), (10, 27));
+        assert_eq!((bg1.len(), bg2.len()), (11, 27));
         let row = |item: &str, source: &str, replacement: &str, ident: &str| Row {
             item: item.into(),
             source: source.into(),

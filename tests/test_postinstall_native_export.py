@@ -460,28 +460,22 @@ class NativeExportTests(unittest.TestCase):
         self.assertRegex(compiled_source["identity"], r"^[0-9a-f]{64}$")
         self.assertEqual({key: value for key, value in compiled_source.items()
                           if key != "identity"}, {
-            "kind": "guarded-creature", "area": "AREA", "script_name": "TestDV",
-            "actor_index": 0, "creature_resource": "cre:actor",
-            "actor_owner": "are:area/actor/0",
+            "kind": "guarded-template", "creature_resource": "cre:actor",
             "payload": {"resref": "synth001", "expiration": 0,
                         "charges": [0, 0, 0], "flags": 1}})
-        self.assertEqual(set(native["resource_hashes"]), {"AREA.ARE", "ACTOR.CRE",
-                                                         "SYNTH001.ITM"})
+        self.assertEqual(set(native["resource_hashes"]), {"AREA.ARE", "ACTOR.CRE", "SYNTH001.ITM"})
         original_path, removed_path = self.creature_artifacts(revision)
         self.assertEqual(original_path.read_bytes(), original)
-        removed = removed_path.read_bytes()
-        self.assertEqual(len(removed), len(original))
-        self.assertEqual([row["resref"] for row in parse_cre(removed)["items"]], ["synth002"])
-        self.assertEqual(parse_cre(removed)["items"][0]["charges"], [2, 3, 4])
-        self.assertEqual(parse_cre(removed)["items"][0]["slots"], [22])
-        self.assertEqual((self.output / "AREA.pristine.are").read_bytes(), self.area)
+        self.assertFalse(removed_path.exists())
+        self.assertFalse((self.output / "AREA.pristine.are").exists())
         self.assertEqual(snapshot(self.game), game_before)
 
         later = self.write()
         self.export(later)
         self.assertNotEqual(later, revision)
+        self.assertEqual((self.output / "AREA.pristine.are").read_bytes(), self.area)
         self.assertEqual(original_path.read_bytes(), original)
-        self.assertEqual(removed_path.read_bytes(), removed)
+        self.assertFalse(removed_path.exists())
 
     def test_creature_source_keeps_stolen_and_other_flags_but_never_undroppable(self):
         # Baeloth's items are identified and stolen (5); a mod gave Koshi's sword 0x3E7.
@@ -505,12 +499,12 @@ class NativeExportTests(unittest.TestCase):
                 self.export(revision)
                 native = json.loads((self.output / "campaign-store" / "revisions" /
                                      f"{revision}.native.json").read_bytes())
+                self.assertEqual(native["sources"][source["id"]]["kind"], "guarded-template")
                 self.assertEqual(native["sources"][source["id"]]["payload"], {
                     "resref": "synth001", "expiration": 0, "charges": [0, 0, 0], "flags": flags})
                 original_path, removed_path = self.creature_artifacts(revision)
                 self.assertEqual(original_path.read_bytes(), original)
-                self.assertEqual([(row["resref"], row["flags"]) for row in
-                                  parse_cre(removed_path.read_bytes())["items"]], [("synth002", 1)])
+                self.assertFalse(removed_path.exists())
 
     def test_embedded_creature_source_exports_exact_embedded_bytes(self):
         embedded = bytes(make_cre([
@@ -608,21 +602,13 @@ class NativeExportTests(unittest.TestCase):
             "resref": "synth002",
             "resource_sha256": next(item["sha256"] for item in self.catalog["items"]
                                     if item["resref"] == "synth002")})
+        self.assertEqual(native["sources"][source["id"]]["kind"], "guarded-template")
         self.assertEqual(native["sources"][source["id"]]["replacement"], "synth002")
         self.assertEqual(native["resource_hashes"]["SYNTH002.ITM"],
                          replacement["resource_sha256"])
         original_path, replaced_path = self.creature_artifacts(equipped)
-        replaced = replaced_path.read_bytes()
         self.assertEqual(original_path.read_bytes(), original)
-        self.assertEqual(len(replaced), len(original))
-        self.assertEqual(replaced[:source["record"]["byte_offset"]],
-                         original[:source["record"]["byte_offset"]])
-        offset = source["record"]["byte_offset"]
-        self.assertEqual(replaced[offset:offset + 8], b"synth002")
-        self.assertEqual(replaced[offset + 8:], original[offset + 8:])
-        item = parse_cre(replaced)["items"][0]
-        self.assertEqual((item["resref"], item["slots"], item["charges"], item["flags"]),
-                         ("synth002", [9], [2, 3, 4], 1))
+        self.assertFalse(replaced_path.exists())
 
         blank, _ = self.write_creature_source(
             "cre-template", "are:area/actor/1", replacement="blank")
@@ -631,21 +617,58 @@ class NativeExportTests(unittest.TestCase):
         blank_manifest = json.loads((base / f"{blank}.json").read_bytes())
         blank_native = json.loads((base / f"{blank}.native.json").read_bytes())
         self.assertEqual(blank_manifest["sources"][0]["replacement"], {"resref": "blank"})
+        self.assertEqual(blank_native["sources"][source["id"]]["kind"], "guarded-template")
         self.assertEqual(blank_native["sources"][source["id"]]["replacement"], "blank")
-        self.assertEqual(parse_cre(self.creature_artifacts(blank)[1].read_bytes())["items"], [])
-        self.assertEqual(replaced_path.read_bytes(), replaced)
+        self.assertFalse(self.creature_artifacts(blank)[1].exists())
         self.assertEqual(json.loads(manifest_path.read_bytes()), manifest)
         self.assertEqual(json.loads(native_path.read_bytes()), native)
         self.assertEqual(snapshot(self.game), game_before)
 
+        # Keep embedded-cre coverage for in-place .removed.cre 8-byte resref replacement.
+        embedded = bytearray(original)
+        embedded[0x280:0x288] = b"EmbedDV\0"
+        (self.override / "actor.cre").write_bytes(make_cre([]))
+        (self.override / "area.are").write_bytes(make_are([], [], [
+            ("External", "ACTOR"), ("Embedded", bytes(embedded))]))
+        self.refresh()
+        emb_rev, emb_source = self.write_creature_source(
+            "embedded-cre", "are:area/actor/0", replacement="synth002")
+        self.export(emb_rev)
+        emb_native = json.loads((base / f"{emb_rev}.native.json").read_bytes())
+        self.assertEqual(emb_native["sources"][emb_source["id"]]["kind"], "guarded-creature")
+        self.assertEqual(emb_native["sources"][emb_source["id"]]["replacement"], "synth002")
+        emb_orig, emb_repl = self.creature_artifacts(emb_rev)
+        self.assertEqual(emb_orig.read_bytes(), bytes(embedded))
+        replaced = emb_repl.read_bytes()
+        self.assertEqual(len(replaced), len(embedded))
+        offset = parse_cre(bytes(embedded))["items"][0]["byte_offset"]
+        self.assertEqual(replaced[:offset], embedded[:offset])
+        self.assertEqual(replaced[offset:offset + 8], b"synth002")
+        self.assertEqual(replaced[offset + 8:], embedded[offset + 8:])
+        item = parse_cre(replaced)["items"][0]
+        self.assertEqual((item["resref"], item["slots"], item["charges"], item["flags"]),
+                         ("synth002", [9], [2, 3, 4], 1))
+
     def test_duplicate_creature_resref_cannot_export_one_original(self):
         record = item_record("SYNTH001", expiration=0, charges=(0, 0, 0), flags=1)
-        (self.override / "actor.cre").write_bytes(make_cre([record, record]))
+        embedded = bytearray(make_cre([record, record]))
+        embedded[0x280:0x288] = b"EmbedDV\0"
+        (self.override / "area.are").write_bytes(make_are([], [], [
+            ("External", "ACTOR"), ("Embedded", bytes(embedded))]))
         self.refresh()
-        self.write_creature_source("cre-template", "are:area/actor/1")
+        self.write_creature_source("embedded-cre", "are:area/actor/0")
         with self.assertRaisesRegex(ProfileError, "another copy"):
             self.export()
         self.assertFalse((self.output / "next.lua").exists())
+
+        (self.override / "actor.cre").write_bytes(make_cre([record, record]))
+        (self.override / "area.are").write_bytes(self.area)
+        self.refresh()
+        rev, source = self.write_creature_source("cre-template", "are:area/actor/1")
+        self.export(rev)
+        native = json.loads((self.output / "campaign-store" / "revisions" /
+                             f"{rev}.native.json").read_bytes())
+        self.assertEqual(native["sources"][source["id"]]["kind"], "guarded-template")
 
 
 if __name__ == "__main__":

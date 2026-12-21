@@ -321,10 +321,6 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
     creature_items = Counter((s["owner"], s["item"]) for s in index["sources"].values()
                              if s["kind"] in ("cre-template", "embedded-cre"))
     owner_items = Counter((s["owner"], s["item"]) for s in index["sources"].values())
-    template_actors = defaultdict(list)
-    for target in index["targets"].values():
-        if target["kind"] == "actor":
-            template_actors[target["selector"].get("template_resource")].append(target)
 
     def chapter3_endpoint(identity: str, selected: dict) -> dict:
         # Item Randomiser's chapter 3 places (chapter3.py). The runtime finds
@@ -620,24 +616,20 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
                 native["sources"][identity]["replacement"] = replacement["resref"]
         else:
             if source["kind"] == "cre-template":
-                actors = template_actors.get(source["resource"], [])
-                if (len(actors) != 1 or selected_owners[source["resource"]] > 1 or
-                        actor_names[actors[0]["resource"], (actor_name(actors[0]) or "").lower()] != 1):
-                    replacement = selected.get("replacement")
-                    _require(len(record["slots"]) == 1 and
-                             (21 <= record["slots"][0] <= 36 or replacement is not None),
-                             f"Equipped creature source needs explicit replacement equipment (or blank): {identity}")
-                    endpoint = {"kind": "guarded-template", "creature_resource": source["resource"],
-                                "payload": {key: record[key] for key in ("resref", "expiration", "charges", "flags")},
-                                "identity": _digest({"source": selected})}
-                    if replacement:
-                        endpoint["replacement"] = replacement["resref"]
-                        if replacement["resref"] != "blank":
-                            use("itm:" + replacement["resref"])
-                    native["sources"][identity] = endpoint
-                    use(source["resource"]); use("itm:" + source["item"])
-                    return
-                owner = actors[0]
+                replacement = selected.get("replacement")
+                _require(len(record["slots"]) == 1 and
+                         (21 <= record["slots"][0] <= 36 or replacement is not None),
+                         f"Equipped creature source needs explicit replacement equipment (or blank): {identity}")
+                endpoint = {"kind": "guarded-template", "creature_resource": source["resource"],
+                            "payload": {key: record[key] for key in ("resref", "expiration", "charges", "flags")},
+                            "identity": _digest({"source": selected})}
+                if replacement:
+                    endpoint["replacement"] = replacement["resref"]
+                    if replacement["resref"] != "blank":
+                        use("itm:" + replacement["resref"])
+                native["sources"][identity] = endpoint
+                use(source["resource"]); use("itm:" + source["item"])
+                return
             else:
                 owner = index["targets"][source["owner"]]
             selector = owner["selector"]

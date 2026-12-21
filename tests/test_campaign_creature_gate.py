@@ -28,7 +28,7 @@ class CreatureGateTests(unittest.TestCase):
     def setUp(self):
         self.build_fixture()
 
-    def build_fixture(self, embedded=False, equipped=False, replacement=None, flags=1):
+    def build_fixture(self, embedded=True, equipped=False, replacement=None, flags=1):
         fixture = export_tests.NativeExportTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)

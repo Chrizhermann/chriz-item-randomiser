@@ -94,9 +94,7 @@ function cases.key_recipient_is_the_marked_party_member_else_the_protagonist(N)
         assert(f.adapter:execute(command))
         assert(#f.queue==1 and f.queue[1].m_targetId==(party and 3 or 1))
         f.update();f.boundary()
-        local receipt;receipt,reason=f.adapter:observe(command)
-        fail(receipt,reason,'DELIVERY_SETTLING')
-        f.boundary();receipt=assert(f.adapter:observe(command))
+        local receipt=assert(f.adapter:observe(command))
         assert(receipt.lootable==1 and receipt.holder=='party' and receipt.held==nil)
         local holder,other=f.creature,f.source1
         if not party then holder,other=other,holder end

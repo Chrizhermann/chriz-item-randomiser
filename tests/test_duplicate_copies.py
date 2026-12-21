@@ -154,17 +154,20 @@ class ExpectedCopyTests(unittest.TestCase):
 
 class DuplicateCopyTests(DuplicateGame, unittest.TestCase):
     def test_shipped_tables_are_item_randomisers(self):
-        self.assertEqual(len(table("bg1")), 10)
+        self.assertEqual(len(table("bg1")), 11)
         self.assertEqual(len(table("bg2")), 27)
         self.assertEqual(table("bg2")[3], {"item": "xbow06", "source": "bernard.sto",
                                            "replacement": "blank", "ident": "i3c"})
         self.assertEqual(table("bg2")[25]["replacement"], "sper02")
         self.assertEqual(table("bg1")[4]["source"], "ar1006.are")
+        self.assertEqual(table("bg1")[13], {"item": "bow08", "source": "marek.cre",
+                                            "replacement": "bow05", "ident": "e26"})
 
     def test_runtime_knows_each_row_under_its_authored_and_eet_names(self):
         for copy, known in (
                 ({"id": "bg1:duplicate:4", "resource": "are:bg1006", "item": "sw1h03"}, True),
                 ({"id": "bg1:duplicate:4", "resource": "are:ar1006", "item": "sw1h03"}, True),
+                ({"id": "bg1:duplicate:13", "resource": "cre:marek", "item": "bow08", "replacement": "bow05"}, True),
                 ({"id": "bg2:duplicate:25", "resource": "cre:sahpr2", "item": "sper08",
                   "replacement": {"resref": "sper02", "resource_sha256": "0" * 64}}, True),
                 # EET 14's lists name Varci's shield SHLD07A; CIR's copy of them does not.
