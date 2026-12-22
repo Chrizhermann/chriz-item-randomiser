@@ -16,7 +16,7 @@
 <h1>Chriz Item Randomiser</h1>
 <p><strong>Author:</strong> Christopher Hermann (<a href="https://github.com/Chrizhermann/chriz-item-randomiser">GitHub</a>).<br />
 <strong>Built on:</strong> <a href="https://github.com/FredrikLindgren/randomiser">Item Randomiser</a> by Fredrik Lindgren, also known as Wisp.<br />
-<strong>Version:</strong> 1.1.1 (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/releases">releases</a>).<br />
+<strong>Version:</strong> 1.1.2 (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/releases">releases</a>).<br />
 <strong>Languages:</strong> English; Polish game texts where Item Randomiser has them. The extended pools' reward texts and the texts of the options &ldquo;Include Kangaxx items&rdquo; and &ldquo;Cursed disguise item&rdquo; also in German. In other game languages these options show their English texts, and the quests that show reward texts stay out of the extended pools (<a href="https://github.com/Chrizhermann/chriz-item-randomiser/blob/main/docs/translating-reward-texts.md">translations welcome</a>).</p>
 
 <h2>Overview</h2>
@@ -60,6 +60,13 @@
 
 <h2>Version history</h2>
 <ul>
+  <li><strong>1.1.2</strong> (2026-12-22): anti-duplication fixes for reward delivery and campaign-wide template guards for scripted creature spawns. Reinstall CIR (<code>setup-cir.exe</code>) and re-apply your configuration in <code>cir-configurator.exe</code> so new adventures use the updated template guards (existing saves keep their randomisation and benefit from the runtime delivery fixes).
+    <ul>
+      <li><strong>Single-tick reward commit &amp; party-wide tracking:</strong> commits arrived rewards on the first observation tick, detects newly equipped items across all inventory slots (<code>0..38</code>), ignores unrelated container edits, and tracks party-wide counts across portraits <code>0..5</code> for immediate equipment swaps, party handovers, Quick Loot ground-pile pickups, and reloads of parked deliveries.</li>
+      <li><strong>Campaign-wide creature template guards:</strong> compiles all external creature-template sources unconditionally as template guards, preventing duplicate randomised drops from scripted <code>CreateCreature</code> spawns (such as Lothander&apos;s <code>BOOT01</code> or Hakt&apos;s <code>BOW07</code>).</li>
+      <li><strong>Boss Loot Marek duplicate pairing:</strong> links Boss Loot&apos;s <code>MAREK1.CRE</code> entry for Eagle Bow (<code>BOW08</code>) to <code>MAREK.CRE</code>&apos;s second copy so Marek receives Shortbow +1 (<code>BOW05</code>) instead of an unrandomised second Eagle Bow.</li>
+    </ul>
+  </li>
   <li><strong>1.1.1</strong> (2026-12-07): broad mod-item compatibility and per-item fault isolation. Active randomised adventures no longer stop when an unrecognised mod item or an unexpected runtime fault is encountered; reinstall CIR (<code>setup-cir.exe</code>) to apply the updated runtime (existing saves stay compatible).
     <ul>
       <li><strong>Mod resource character support:</strong> supports mod item and resource names containing <code>!</code>, <code>$</code>, <code>%</code>, <code>&amp;</code>, <code>+</code>, <code>=</code>, and <code>~</code> (such as container and Bag of Holding mods).</li>
