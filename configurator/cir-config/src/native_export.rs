@@ -757,9 +757,9 @@ impl<'a> Compiler<'a> {
         let record = source.at("record")?;
         let item_name = text(source, "item")?;
         let item = self.items.row(self.catalog, item_name).ok_or_else(|| Error::key(item_name))?;
-        // The reward keeps the source's flags (identified, unstealable, stolen
-        // and bits another mod set). An undroppable one (8) would never leave
-        // a creature target.
+        // Export the original flags for source matching. At delivery only
+        // identification depends on the destination. An undroppable item
+        // (8) would never leave a creature target.
         let ok = is_resref(item_name)
             && record.at("expiration")?.py_eq(&Value::Int(0))
             && {

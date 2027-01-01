@@ -429,7 +429,7 @@ function cases.unstealable_original_flag_is_preserved_in_source_receipt(N)
     a:on_observation_boundary(2)
     assert(a:observe(command).payload.flags==2)
 end
-function cases.identified_delivery_preserves_exact_flags(N)
+function cases.identified_source_and_engine_create_unidentified_loot_but_keep_original_receipt(N)
     local f=setup(N); f.fixture.sources[f.source_id].payload.flags=1
     local a=N.new(f.api,f.fixture); assert(a:inspect_target(f.target_id)); a:on_observation_boundary(1)
     f.api.EEex_Action_ExecuteResponseStringOnAIBaseInstantly=function(action,owner)
@@ -437,6 +437,7 @@ function cases.identified_delivery_preserves_exact_flags(N)
     end
     local command=f.command("deliver"); assert(a:execute(command)); a:on_observation_boundary(2)
     local receipt=assert(a:observe(command)); assert(receipt.payload.flags==1 and receipt.created==1)
+    assert(f.target.m_lstItems[1].m_flags==0)
 end
 function cases.unstealable_flag_is_set_on_proven_synchronous_container_item(N)
     local f=setup(N)
@@ -469,9 +470,8 @@ function cases.unstealable_flag_is_set_on_bound_queued_container_item(N)
     local receipt=assert(a:observe(command))
     assert(receipt.payload.flags==3 and receipt.created==1)
 end
-function cases.identified_configuration_rejects_unidentified_source_and_delivers_as_the_engine_creates(N)
-    -- Item Randomiser's rewards arrived unidentified unless the item needs no
-    -- identifying; the engine decides, not the source's flag.
+function cases.identified_configuration_checks_the_original_source_then_delivers_unidentified(N)
+    -- Source matching still requires the original flags.
     local f=setup(N); f.fixture.sources[f.source_id].payload.flags=1
     local a=N.new(f.api,f.fixture)
     local x,e=a:inspect_source(f.source_id); fail(x,e,"SOURCE_PAYLOAD_MISMATCH")
@@ -754,15 +754,15 @@ end
 function cases.zero_count_scroll_reaches_creature_as_the_engine_creates_it(N)
     -- Reproduced on BG:EE 2.7.3 (SCS, IWDification): SCRL75 from a container
     -- (0/0/0) for Gorion became 1/1/1 and identified (lore 0); CIR stopped.
-    -- It stays identified, as with Item Randomiser.
+    -- Keep the normalized counts and clear the identified bit.
     local f=setup(N)
     local a,command,inventory=creature_reward(N,f,{resref="scrl75",charges={0,0,0},flags=0},50,{1,1,1},1)
     assert(a:execute(command))
-    assert(f.queue[1].m_item.m_flags==1)
+    assert(f.queue[1].m_item.m_flags==0)
     f.queue[1]=nil; inventory[18]=f.item("SCRL75",701,1)
     inventory[18].m_useCount1=1; inventory[18].m_useCount2=1; inventory[18].m_useCount3=1
     a:on_observation_boundary(2); local receipt=assert(a:observe(command))
-    assert(inventory[18].m_flags==1)
+    assert(inventory[18].m_flags==0)
     assert(receipt.held==1 and receipt.payload.flags==0 and receipt.payload.charges[1]==0 and
         receipt.payload.charges[3]==0 and inventory[18].m_useCount1==1)
     assert(#f.calls==1 and f.calls[1]=='GiveItemCreate("scrl75",Myself,0,0,0)')

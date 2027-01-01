@@ -41,6 +41,14 @@ SITES_266 = {
     "shop_compress": (0x24F860, "488bd3488d8ea0000000"),
     "shop_merge": (0x24F487, "0f8582000000"),
     "shop_select": (0x2E7E00, "6639421c490f44f9"),
+    "art_Inventory": (0x1FB868, "e8f3372000"),
+    "art_Ground": (0x1FB544, "e8173b2000"),
+    "art_LuaIcon": (0x1FF910, "e84bf71f00"),
+    "art_LuaPicture": (0x1FFD37, "e824f31f00"),
+    "id_copy": (0x1FA4FB, "7504834b2401"),
+    "id_record": (0x1FA722, "7504834b2401"),
+    "id_area": (0x1FA935, "7504834b2401"),
+    "id_store": (0x24FA49, "0f84d0000000"),
     "shop_price_call": (0x2E7C40, "e82b7ff6ff89431c"),
 }
 CHITIN_266 = 0x6650A0  # EEex label g_pBaldurChitin

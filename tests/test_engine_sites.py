@@ -70,7 +70,7 @@ class LocationTableTests(unittest.TestCase):
 
     def test_runtime_modules_use_every_location_and_only_known_ones(self):
         used = set()
-        for name in ("FLPRGat.lua", "FLPRShop.lua", "FLPRCur.lua"):
+        for name in ("FLPRGat.lua", "FLPRShop.lua", "FLPRCur.lua", "FLPRId.lua"):
             text = (ROOT / "prototype" / name).read_text(encoding="utf-8")
             used |= set(re.findall(r"key='(\w+)'", text))
             used |= set(re.findall(r"Site\.locate\(api,'(\w+)'", text))

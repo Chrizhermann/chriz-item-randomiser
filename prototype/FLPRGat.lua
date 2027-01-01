@@ -1207,6 +1207,7 @@ function Group:_add(selected)
             linked[#linked+1]={hooked=hooked,chain=Gate.link(api,hooked,list)}
         end
     end
+    if self.deps.identification then self.deps.identification:register(selected) end
     if first_cursed then
         api.EEex_DisableCodeProtection()
         local ok,failure=pcall(cur.install,cur,self.detours)
@@ -1336,6 +1337,7 @@ function Group:_on_game(data,size)
         local ok,reason=pcall(self.ensure,self,revision)
         if not ok and self.deps.report then pcall(self.deps.report,'gate',reason) end
     end
+    if self.deps.identification then self.deps.identification:select(revision) end
     self:_restore_saved_stores()
     return revision
 end
@@ -1660,9 +1662,11 @@ function Group:prepare_new(bundle,controller)
     if self.cursed then self.cursed:prepare_new(bundle,controller) end
     self.active_revision=bundle.manifest.revision
     self:check(bundle,true)
+    if self.deps.identification then self.deps.identification:select(self.active_revision) end
     return true
 end
 function Group:reset()
+    if self.deps.identification then self.deps.identification:select(nil) end
     self.active_revision=nil
     for _,member in ipairs(self.members) do member:reset() end
     for _,member in pairs(self.option_members or {}) do member:reset() end

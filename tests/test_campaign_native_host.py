@@ -749,6 +749,8 @@ local function bootstrap(Core,Host,Globals,text,options)
     f.site_module={}; f.module_args={}
     local modules={ ["override/FLPRCore.lua"]=Core,["override/FLPRGlob.lua"]=Globals,
         ["override/FLPRSite.lua"]=f.site_module,
+        ["override/CBMID.lua"]={},
+        ["override/FLPRId.lua"]={install=function() return {} end},
         ["override/FLPRHost.lua"]=host_module,["override/FLPRNat.lua"]={
             new=function(_,fixture) return f.make_native(fixture) end,
             supported=function(_,item)

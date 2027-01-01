@@ -373,6 +373,8 @@ DEFINE_ACTION_MACRO flir_campaign_runtime_install BEGIN
        ~%MOD_FOLDER%/prototype/FLPRGat.lua~ ~override~
        ~%MOD_FOLDER%/prototype/FLPRGlob.lua~ ~override~
        ~%MOD_FOLDER%/prototype/FLPRHost.lua~ ~override~
+       ~%MOD_FOLDER%/prototype/CBMID.lua~ ~override~
+       ~%MOD_FOLDER%/prototype/FLPRId.lua~ ~override~
        ~%MOD_FOLDER%/prototype/FLPRNat.lua~ ~override~
        ~%MOD_FOLDER%/prototype/FLPRScript.lua~ ~override~
        ~%MOD_FOLDER%/prototype/FLPRShop.lua~ ~override~
