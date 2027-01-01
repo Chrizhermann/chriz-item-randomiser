@@ -19,6 +19,8 @@
     "prototype/FLPRGat.lua",
     "prototype/FLPRGlob.lua",
     "prototype/FLPRHost.lua",
+    "prototype/CBMID.lua",
+    "prototype/FLPRId.lua",
     "prototype/FLPRNat.lua",
     "prototype/FLPRRun.menu",
     "prototype/FLPRScript.lua",

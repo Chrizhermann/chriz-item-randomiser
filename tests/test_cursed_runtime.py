@@ -33,6 +33,13 @@ CODES = {"enter": 0x100000, "capture": 0x110000, "demand": 0x120000}
 SMALL = BASE + 0x4000000
 
 
+def expected_face(item, face):
+    data = bytearray(item["variants"][face - 1])
+    for field in (0x3A, 0x58):
+        data[field:field + 8] = item["original"][field:field + 8]
+    return bytes(data)
+
+
 def fixture(runtime=LuaJIT, *, gate=False, second=False):
     data = resources()
     spec = spec_for(data)
@@ -185,7 +192,7 @@ class CursedRuntimeTests(unittest.TestCase):
                 machine.item(name, original)
                 selected = machine.run("demand")
                 self.assertEqual(selected, machine.q(cur.slots[name] + 8))
-                self.assertEqual(bytes(machine.uc.mem_read(selected, len(original))), entry[name]["variants"][face - 1])
+                self.assertEqual(bytes(machine.uc.mem_read(selected, len(original))), expected_face(entry[name], face))
                 self.assertEqual(machine.q(CRES + 0x68), selected)
                 self.assertEqual(machine.q(CRES + 0x58), selected + 0x72)
                 self.assertEqual(machine.q(CRES + 0x60), selected + 0xAA)
@@ -235,7 +242,7 @@ class CursedRuntimeTests(unittest.TestCase):
                 self.assertEqual(machine.q(cur.state + 8), 1234567)
                 selected = machine.run("demand")
                 self.assertEqual(bytes(machine.uc.mem_read(selected, len(entry[name]["original"]))),
-                                 entry[name]["variants"][face - 1])
+                                 expected_face(entry[name], face))
         machine = Machine(f, cur)
         machine.item(name, entry[name]["original"])
         for header in (b"GAMEV1.0", b"GAMEV2.2"):

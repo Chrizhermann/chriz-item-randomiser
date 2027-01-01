@@ -360,8 +360,11 @@ cell that holds its location (2.7.3.0; 127 of EET's 3783 containers), and mods m
 move or change a container. Only when a game has several containers of that name (a
 mod or script added one) does the location export recorded choose the nearest; two
 equally near are ambiguous, and the reward waits. The current item restrictions remain:
-unexpired, visible droppable items. A reward keeps its original's flags (identified,
-unstealable, stolen, and bits another mod set), so Baeloth's stolen items stay stolen;
+unexpired, visible droppable items. The original flags remain available for
+source matching. A reward keeps the unstealable, stolen and mod-specific bits.
+CIR clears identification on loot and sets it on shop stock, so Baeloth's
+items stay stolen even when their identification changes. See the
+[identification checks](native-item-flags-evidence.md). In particular,
 an original flagged undroppable (8) is left out, since it would never leave a creature
 recipient. Several originals of the same
 item can be relocated from separate owners, including to one creature recipient.

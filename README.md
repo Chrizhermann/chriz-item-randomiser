@@ -27,6 +27,17 @@ EEex):
 
 ![CIR browser configurator showing preset options and scanned library](docs/images/cir-configurator.png)
 
+### Identifying loot
+
+In a randomised campaign, loot placed on enemies, in containers and on the
+ground starts unidentified. Merchants sell identified items. Bags keep each
+item's status. A mace looks like a plain mace until identified, and a cursed
+belt uses the same picture as any other unknown belt. Identifying one copy
+restores its own artwork. Miscellaneous and unknown types use a closed pouch.
+
+CIR supplies this display automatically. Chriz BG Modpack component 630
+extends it to other games. Existing identified items stay identified.
+
 ### Requirements
 
 - **BG:EE**, **BG2:EE**, or **EET** (`2.7.3.0` or `2.6.6.0`; merge Siege of Dragonspear DLC
@@ -35,7 +46,7 @@ EEex):
 
 ### Simple Install & Configurator Quick Start
 
-1. Download `cir-v1.1.2-windows.zip` (or the latest `cir-v<version>-windows.zip`) from
+1. Download `cir-v1.1.3-windows.zip` (or the latest `cir-v<version>-windows.zip`) from
    **[Latest Release](https://github.com/Chrizhermann/chriz-item-randomiser/releases/latest)**
    (do not use GitHub's `Code -> Download ZIP` source archive; Item Randomiser `8.x` stays on the
    `item-randomiser-8.x` branch, and for the mod-only archive `cir-v<version>.zip` supply WeiDU as

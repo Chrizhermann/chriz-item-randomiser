@@ -366,8 +366,13 @@ local ok, failure = pcall(function()
         end
         if #revisions > 0 then
             local Inventory, Cursed
+            if not root.Identification then
+                local art = module("override/CBMID.lua")
+                root.Identification = module("override/FLPRId.lua", Site).install(_G, art)
+            end
             root.SourceGate = Gate.new(_G, {
                 revisions = revisions, load = load_revision, pristine = pristine,
+                identification = root.Identification,
                 build = module("override/FLPRGateAsm.lua"), compile = module("override/FLPRCampaignPolicy.lua"),
                 Script = module("override/FLPRScript.lua"),
                 inventory = function()

@@ -192,6 +192,11 @@ function Runtime:prepare(bundle,pristine)
             assert(type(value)=='string' and #value==#original and value:sub(1,8)=='ITM V1  ' and
                 value:sub(0x64+1,0x72)==original:sub(0x64+1,0x72) and
                 item.variants[face].donor==authored.variants[face].donor,'CURSED_VARIANT_INVALID')
+            -- The optional disguise still owns its text and gameplay fields.
+            -- Artwork is instance-specific: generic while unknown, original
+            -- once identified. Also applies to already generated revisions.
+            value=value:sub(1,0x3a)..original:sub(0x3b,0x42)..value:sub(0x43,0x58)..
+                original:sub(0x59,0x60)..value:sub(0x61)
             row.pointers[face]=owned(self,value);api.EEex_Write64(row.table+(face-1)*8,row.pointers[face])
         end
         current.items[#current.items+1]=row

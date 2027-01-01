@@ -122,10 +122,10 @@ function cases.the_confirmed_reward_moves_from_the_treasury_to_the_payee_once(N,
     assert(#f.calls==3 and f.calls[1]=='SetGlobal("FLPR_RA_SAHROD","LOCALS",1)')
     assert(f.calls[2]=='GiveItemCreate("flpri1",Myself,0,0,0)' and f.calls[3]=='DestroyItem("flpri1")')
     local given=f:given()
-    assert(#given==1 and given[1].m_targetId==3 and given[1].m_sourceId==3 and given[1].m_item.m_flags==3)
+    assert(#given==1 and given[1].m_targetId==3 and given[1].m_sourceId==3 and given[1].m_item.m_flags==2)
     assert(#f.treasury.m_lstItems==1 and f.treasury.m_lstItems[1].address==401)
     f.update()
-    assert(f.payee.slots[18].cResRef:get()=='FLPRI1' and f.payee.slots[18].m_flags==3)
+    assert(f.payee.slots[18].cResRef:get()=='FLPRI1' and f.payee.slots[18].m_flags==2)
     unrelated_intact(f)
     -- The condition may be checked again: the reward has left the treasury.
     count,reason,owed=f:hand_over()

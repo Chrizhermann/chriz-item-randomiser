@@ -1,4 +1,47 @@
-# A reward keeps its original's flags, stolen included (2.7.3.0)
+# Loot and merchant identification
+
+## Current behavior (1.1.3)
+
+The source record stays intact for assignment, suppression and receipts.
+At delivery only bit 0 changes. Loot starts unknown, including quest,
+treasury and corpse rewards. Merchant stock is known, even when a pre-existing
+shop row was unmarked. Bags retain their stored bit. A stack has one set of
+flags. A combined enemy drop starts unknown, while a player's existing stack
+keeps its status.
+
+The engine can set bit 0 again for zero-lore items in three different CItem
+constructors. The area loader uses the resref/count constructor. The other
+two handle item copies and records. FLPRId preserves an unset bit for resource
+names in the active campaign's pool, including possible reward variants.
+This also covers other copies of those names. It never clears a known item
+on reload. Ordinary lore checks and identification still work. The hooks are
+inactive without a selected revision. CBMID shares four display paths with
+Chriz BG Modpack 630. The optional curse disguise keeps its text and gameplay
+changes, while the original inventory and description artwork returns on
+identification, including for previously exported campaigns.
+
+## Isolated BG2:EE lab, 2027-01-02
+
+BG2:EE 2.7.3.0, EEex 1.3.1, WeiDU 249. Applied the extended BG2 preset, then
+used a controlled lab save seeded with the exported SoA revision (seed 7137).
+The setup exercised the native delivery adapter with deterministic targets
+and the ordinary save-load path, outside the character creation screen.
+
+- An identified zero-lore scroll went onto a gibberling with bit 0 clear.
+  Its death dropped the unknown scroll alongside an identified gem. A mace
+  delivered to the corpse arrived unknown. A separately dropped scroll stayed
+  unknown. All three remained unknown after saving and restarting the game.
+- A chest received flags 3 as 2 and retained 2 after reload. A stolen robe
+  arrived with 5 changed to 4. The player's zero-lore scroll stayed unknown.
+- All 40 rows in one merchant were identified, including seven assignments.
+  A purchased scroll stayed known. A test shop with three deliberately
+  unmarked rows offered all four identified. The same rows in a bag opened
+  through the inventory showed three unknown items and one known item.
+- Two copies of one mace, and cursed and ordinary belts and rings, verified
+  per-instance pictures. CIR was exercised alone and with component 630.
+  Full EET gameplay, multiplayer and character creation were outside this run.
+
+## Earlier behavior in 1.0.3 (historical evidence)
 
 An item record in a CRE, ARE or STO has flags: 1 identified, 2 unstealable, 4 stolen,
 8 undroppable. Mods also set other bits. Until CIR 1.0.2 a native source needed flags

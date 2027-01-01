@@ -191,12 +191,12 @@ function cases.one_reward_is_bound_to_its_message_and_held_after_two_later_ticks
     unrelated_intact(f); assert(#f.calls == 1)
     x, e = a:execute(command); fail(x, e, "ALREADY_ATTEMPTED")
 end
-function cases.creature_message_keeps_the_engines_identification_and_the_sources_other_flags(N)
-    -- The engine chooses identification, as for Item Randomiser; the source's
+function cases.creature_loot_clears_identification_and_preserves_the_sources_other_flags(N)
+    -- Neither the engine nor the source identifies loot. The source's
     -- other flags stay: stolen (Baeloth's items) and bits a mod set (0x3E7).
     for _, values in ipairs({{0, 1}, {1, 0}, {0, 5}, {1, 4}, {1, 0x3E7}, {0, 0x80000004}}) do
         local engine_flag, selected_flag = values[1], values[2]
-        local expected = selected_flag - selected_flag % 2 + engine_flag
+        local expected = selected_flag - selected_flag % 2
         local f = setup(N)
         f.fixture.sources[f.source_ids[1]].payload.flags = selected_flag
         f.adapter = N.new(f.api, f.fixture)
@@ -219,8 +219,7 @@ function cases.creature_message_keeps_the_engines_identification_and_the_sources
         unrelated_intact(f)
     end
     -- Reproduced with RING43: the engine identifies the later heap copy too.
-    -- Should a copy identify a reward its creation left unidentified, the
-    -- reward keeps what its creation chose and the source's other flags.
+    -- A copy must not re-identify it or lose the source's other flags.
     for _,selected in ipairs({0,2,4,0x3E6,0x80000004}) do
         local f=setup(N)
         f.fixture.sources[f.source_ids[1]].payload.flags=selected
@@ -467,7 +466,8 @@ function cases.unrelated_queue_traffic_is_neither_cast_nor_blocking(N)
     for _, kind in ipairs(f.casts) do assert(kind == "CMessageAddItem") end
     -- Inspect and before-execute cast the unrelated subtype-2 message; the
     -- after-execute read also casts the operation's own new message.
-    assert(#f.casts == 4)
+    -- Only the bound message is visited once more to clear identification.
+    assert(#f.casts == 5)
     f.update(); f.boundary()
     assert(f.adapter:observe(command))
 end
@@ -507,7 +507,7 @@ function cases.unexpected_placement_is_never_accepted(N)
         if variant == "merged" then f.creature.slots[22].m_useCount1 = 2
         elseif variant == "quick" then f.creature.slots[15] = f.item("FLPRI1", 778)
         elseif variant == "two" then f.creature.slots[18] = f.item("FLPRI1", 778); f.creature.slots[19] = f.item("FLPRI1", 779)
-        elseif variant == "payload" then f.creature.slots[18] = f.item("FLPRI1", 778, 0)
+        elseif variant == "payload" then f.creature.slots[18] = f.item("FLPRI1", 778, 2)
         elseif variant == "unrelated" then f.creature.slots[21].m_useCount1 = 2 end
         f.boundary()
         if variant == "quick" then
@@ -573,6 +573,25 @@ function cases.a_stackable_reward_merges_into_its_creatures_stack_of_its_name(N)
         assert(f.creature.slots[18] == stack and stack.m_useCount1 == 3)
         unrelated_intact(f)
     end
+end
+function cases.merging_into_identified_creature_stock_leaves_unidentified_loot(N)
+    local f=stacking_world(N)
+    local stack=stack_of(f,18,2,950,0x80000005)
+    local command=f.start(1)
+    f.update(); f.boundary()
+    assert(f.adapter:observe(command))
+    assert(stack.m_useCount1==3 and stack.m_flags==0x80000004)
+    unrelated_intact(f)
+end
+function cases.party_stack_keeps_its_identification_on_merge(N)
+    local f=stacking_world(N)
+    local stack=stack_of(f,18,2,950,5)
+    local command=f.start(1)
+    f.creature.portrait=0
+    f.update(); f.boundary()
+    local receipt=assert(f.adapter:observe(command))
+    assert(receipt.holder=="party" and stack.m_useCount1==3 and stack.m_flags==5)
+    unrelated_intact(f)
 end
 function cases.a_stack_in_a_later_slot_or_without_room_leaves_the_reward_its_own_instance(N)
     for _, variant in ipairs({"later", "no-room"}) do
@@ -678,7 +697,7 @@ function cases.competing_or_changed_messages_stop_observation(N)
         local f = setup(N); local a = f.adapter
         local command = f.start(1)
         if variant == "same-name" then f.queue[2] = f.message(3, "FLPRI1", 2, 78)
-        else f.queue[1].m_item.m_flags = 0 end
+        else f.queue[1].m_item.m_flags = 1 end
         f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_QUEUE_CONFLICT")
     end
 end
@@ -713,7 +732,7 @@ function cases.reused_message_address_never_stops_a_delivery(N)
         else
             f.update()
             if variant == "before" then reuse("OTHER", 34)
-            elseif variant == "same-name" then reuse("FLPRI1", 2); f.queue[1].m_item.m_flags = 0 end
+            elseif variant == "same-name" then reuse("FLPRI1", 2); f.queue[1].m_item.m_flags = 1 end
             f.boundary()
             if variant == "same-name" then
                 local x, e = a:observe(command); fail(x, e, "DELIVERY_QUEUE_CONFLICT")
@@ -1060,7 +1079,7 @@ function cases.dead_target_reward_goes_to_a_new_pile_at_its_corpse(N)
     assert(receipt.created == 1 and receipt.nonce_bound_instance == 1 and receipt.lootable == 1 and
         receipt.held == nil and receipt.holder == "ground" and receipt.payload.flags == 1 and receipt.notice == nil)
     assert(#pile.m_lstItems == 1 and pile.m_lstItems[1].cResRef:get() == "FLPRI1" and
-        pile.m_lstItems[1].m_flags == 1 and f.area.m_lVertSortBack[1] == pile_id)
+        pile.m_lstItems[1].m_flags == 0 and f.area.m_lVertSortBack[1] == pile_id)
     corpse_as_before(f); assert(#f.calls == 2 and a.pending == nil)
     x, e = a:execute(command); fail(x, e, "ALREADY_ATTEMPTED")
 end
@@ -1091,21 +1110,21 @@ function cases.two_rewards_of_one_dead_target_each_bind_their_own_instance(N)
     for _, value in ipairs(pile.m_lstItems) do assert(value.cResRef:get() == "FLPRI1") end
     corpse_as_before(f); assert(#f.calls == 4)
 end
-function cases.ground_keeps_the_engines_identification_and_the_sources_unstealable_flag(N)
-    -- The engine creates this reward identified (lore 0): so it stays.
+function cases.ground_clears_identification_and_keeps_the_sources_unstealable_flag(N)
+    -- Even an item created with lore zero must arrive unidentified.
     for _, selected in ipairs({0, 2}) do
         local f = ground_world(N)
         f.fixture.sources[f.source_ids[1]].payload.flags = selected
         f.adapter = N.new(f.api, f.fixture)
         local command = ground_start(f, 1)
-        assert(f.queue[1].m_item.m_flags == selected + 1)
+        assert(f.queue[1].m_item.m_flags == selected)
         f.update(); local pile = f.objects[f.area.m_lVertSortBack[1]]
         f.boundary(); local receipt = assert(f.adapter:observe(command))
-        assert(pile.m_lstItems[1].m_flags == selected + 1)
+        assert(pile.m_lstItems[1].m_flags == selected)
         assert(receipt.payload.flags == selected and receipt.holder == "ground")
     end
     -- Created unidentified, the add's copy identifies it, like a container add:
-    -- the reward keeps what its creation chose.
+    -- the reward must remain unidentified.
     for _, selected in ipairs({0, 2}) do
         local f = ground_world(N)
         f.fixture.sources[f.source_ids[1]].payload.flags = selected
@@ -1472,7 +1491,7 @@ function cases.reward_that_came_after_the_death_drop_goes_to_the_ground_at_the_c
     f.update(); f.boundary(); local receipt = assert(a:observe(command))
     assert(receipt.holder == "ground" and receipt.lootable == 1 and receipt.held == nil and receipt.notice == nil)
     local names, pile = f.pile()
-    assert(names == "PLAT01 OTHER FLPRI1" and #f.area.m_lVertSortBack == 1 and pile.m_lstItems[3].m_flags == 1)
+    assert(names == "PLAT01 OTHER FLPRI1" and #f.area.m_lVertSortBack == 1 and pile.m_lstItems[3].m_flags == 0)
     assert(#f.calls == 2 and a.pending == nil)
     x, e = a:execute(command); fail(x, e, "ALREADY_ATTEMPTED")
 end
@@ -1516,8 +1535,8 @@ function cases.reward_never_seen_in_its_dead_creature_is_found_on_the_ground(N)
         local names, pile = nil, nil
         if variant == "identified" then
             names, pile = f.pile()
-            -- An unidentified source's reward, identified as the engine created it (lore 0).
-            assert(pile.m_lstItems[2].m_flags == 1)
+            -- Simulate the engine identifying the new pile copy before observation.
+            pile.m_lstItems[2].m_flags = 1
         end
         if flight then
             f.boundary(); local x, e = a:observe(command); fail(x, e, "DELIVERY_SETTLING")
@@ -1528,7 +1547,7 @@ function cases.reward_never_seen_in_its_dead_creature_is_found_on_the_ground(N)
         names, pile = f.pile()
         local reward = pile.m_lstItems[(variant == "reused" or variant == "old-copy") and 3 or 2]
         assert(reward.cResRef:get() == "FLPRI1", variant)
-        assert(reward.m_flags == 1)
+        assert(reward.m_flags == 0)
         assert(receipt.holder == "ground" and receipt.lootable == 1 and receipt.held == nil and #f.calls == 1, variant)
         assert(a.pending == nil)
     end

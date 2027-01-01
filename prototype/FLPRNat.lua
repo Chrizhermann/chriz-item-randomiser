@@ -74,7 +74,7 @@ local function hash(value)
 end
 -- A reward keeps its source's flags, except undroppable (8): the export
 -- refuses that source, since such a reward would never leave a creature.
--- Its identified bit is the engine's (created_payload).
+-- Keep the source for matching and receipts. Only delivery owns identification.
 local function payload(value)
     if type(value) ~= "table" or not resref(value.resref) or value.expiration ~= 0 or
         not integer(value.flags, 0, 4294967295) or value.flags % 16 >= 8 or
@@ -93,15 +93,14 @@ local function same(a, b)
     return a and b and a.resref == b.resref and a.expiration == b.expiration and a.flags == b.flags and
         a.charges[1] == b.charges[1] and a.charges[2] == b.charges[2] and a.charges[3] == b.charges[3]
 end
--- Whether <a> is the reward <b> but for the identified bit, which the engine
--- chose when it created the reward (created_payload).
+-- Match a treasury reward independently of the instance identification bit.
 local function same_reward(a, b)
     return a and b and a.flags - a.flags % 2 == b.flags - b.flags % 2 and
         same(a, { resref = b.resref, charges = b.charges, expiration = b.expiration, flags = a.flags })
 end
--- The reward as CreateItem/GiveItemCreate made it, or nil. They choose
--- identification from the ITM, as they did for Item Randomiser's own scripts:
--- unidentified unless the item needs no identifying (lore 0). They make every
+-- Bind the actual instance first. Loot starts unidentified, independently of
+-- the source and the engine's zero-lore shortcut. Shops use FLPRShop instead.
+-- CreateItem/GiveItemCreate make every
 -- usage count 0 of a stackable item 1 (2.7.3.0: SCRL75 0/0/0 is created 1/1/1,
 -- POTN08 4/0/0 4/1/1; WAND10 and PLAT01 keep 0/0/0). Every other field is the
 -- reward's, and so are the source's other flags (stolen, unstealable, a mod's
@@ -115,7 +114,7 @@ local function created_payload(actual, expected, stack_limit)
         if created.charges[index] ~= count and not (count == 0 and stack_limit > 1 and
             created.charges[index] == 1) then return nil end
     end
-    created.flags = expected.flags - expected.flags % 2 + created.flags
+    created.flags = expected.flags - expected.flags % 2
     return created
 end
 local function raw_pointer(api, object)
@@ -1037,8 +1036,7 @@ end
 -- Whether <found> is the reward <created> as an add left it: true for its
 -- payload, "identified" for that payload identified. The adds copy their item
 -- with the CItem copy constructor, which can identify a zero-lore item (AMUL12
--- on EET 2.7.3). Its creation chose that already (created_payload); should the
--- copy differ, CIR sets the flags its creation chose back.
+-- on EET 2.7.3). Only that bit may be corrected on the proven copy.
 local function reward_copy(found, created)
     if same(found, created) then return true end
     local expected = { resref = found.resref, charges = found.charges, expiration = found.expiration,
@@ -1889,9 +1887,7 @@ function Adapter:execute(command)
         end
         local message = #added == 1 and addition_at(after_queue, added[1]) or nil
         local created = message and created_payload(message.payload, p, stack_limit)
-        -- GiveItemCreate chooses identification from the ITM's lore value, as
-        -- for Item Randomiser; the reward keeps that. Bind the newly created
-        -- message first, then set the source's other flags on it.
+        -- Bind the new message before writing the loot flags.
         if not unchanged(reserved.items, after) or not message or message.form ~= "creature" or
             message.target ~= owner.id or message.source ~= owner.id or not created or
             creature_conflict(after_queue, owner.id, self.source_resrefs, message.pointer) then
@@ -2268,7 +2264,7 @@ function Adapter:_observe_ground(pending, receipt)
         local copy = reward_copy(placed.payload, pending.created)
         if not copy then return nil, "DELIVERY_PAYLOAD_CHANGED" end
         -- The add copies the item as for a container target and can identify
-        -- a zero-lore item; restore the flags its creation chose.
+        -- a zero-lore item; restore the loot flags.
         if copy == "identified" then self:_preserve_container_flags(pile, placed, pending.created) end
         return self:_on_ground(pending, receipt, pile, placed.pointer)
     end
@@ -2388,6 +2384,13 @@ function Adapter:_observe_creature(pending, receipt)
                 local supported, sup_reason = self:_supported(receipt.payload)
                 if not supported then return nil, sup_reason end
                 local party = owner and api.EEex_Sprite_GetPortraitIndex(owner.object) ~= -1
+                -- A stack has only one identification bit. Keep a player's
+                -- existing stack intact, but the combined enemy drop is loot.
+                if not party then
+                    local item = owner.object.m_equipment.m_items:get(merged.slot)
+                    assert(pointer(api, item) == merged.pointer, "CREATED_INSTANCE_CHANGED")
+                    item.m_flags = merged.payload.flags - merged.payload.flags % 2
+                end
                 self:_note_placed(owner, merged.pointer)
                 receipt.created, receipt.nonce_bound_instance, receipt.slot = 1, 1, merged.slot
                 if party then
@@ -2425,7 +2428,7 @@ function Adapter:_observe_creature(pending, receipt)
         if not copy then return nil, "DELIVERY_PAYLOAD_CHANGED" end
         if copy == "identified" then
             -- CMessageAddItem::Run can identify a zero-lore item while copying
-            -- it from the message. Set the flags its creation chose on the one
+            -- it from the message. Set the loot flags on the one
             -- proven new inventory instance, just as on its message.
             local item = owner.object.m_equipment.m_items:get(placed.slot)
             assert(pointer(api, item) == placed.pointer and same(self:_item(item).payload, placed.payload),

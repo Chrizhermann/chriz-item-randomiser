@@ -15,6 +15,24 @@ local Site = {}
 -- at: offset of the hook from the pattern's first byte; bytes: what the hook
 -- expects there.
 Site.SPECS = {
+    -- Native inventory/ground and the two inlined CItem::PushToLua copies.
+    -- Followed by the three CItem constructors and CStore::GetItem (type 5).
+    art_Inventory={at=11,pattern='4C8B4168488BCB4983C03AE8????????',
+        bytes='e8????????'},
+    art_Ground={at=20,pattern='488B4708488D542420488BCB4C8B40684983C044E8????????',
+        bytes='e8????????'},
+    art_LuaIcon={at=20,pattern='488B4308488D55F0488D4DE04C8B40684983C03AE8????????',
+        bytes='e8????????'},
+    art_LuaPicture={at=20,pattern='488B4308488D55E8488D4DE04C8B40684983C058E8????????',
+        bytes='e8????????'},
+    id_copy={at=13,pattern='488B4308488B486866837942007504834B2401488BC3488B4C24304833CCE8????????488B5C24704883C440',
+        bytes='7504834b2401'},
+    id_record={at=13,pattern='488B4308488B486866837942007504834B2401488BC3488B4C24384833CCE8????????488B5C24704883C440',
+        bytes='7504834b2401'},
+    id_area={at=13,pattern='488B4308488B486866837942007504834B2401488BC3488B4C24304833CCE8????????488B5C2470488B6C24784883C440',
+        bytes='7504834b2401'},
+    id_store={at=19,pattern='6685C07406F64518017404834F2401837B08050F84????????33DB488D750A',
+        bytes='0f84????????'},
     -- CInfGame::Unmarshal: a saved game or New Game template starts loading
     gate_enter={at=16,pattern='488B05????????4C8BF94805F815000048894DF8488D4DC8488945A8410FB6F9',
         bytes='48894df8488d4dc8488945a8410fb6f944884c2460'},
@@ -104,6 +122,7 @@ Site.SPECS = {
 -- build changed its data layout and the hooks must not run. A field EEex does
 -- not bind cannot be checked this way; the matched code then has to do.
 Site.LAYOUT = {
+    identification={{'CItem.cResRef',0x10},{'CItem.m_flags',0x24},{'CResItem.pHeader',0x68}},
     gate={{'CGameArea.m_resref',0x204},{'CStore.m_lInventory',0xA0},{'CRes.type',0x10},{'CRes.nSize',0x48}},
     shop={{'CStore.m_lInventory',0xA0},{'CItem.cResRef',0x10},{'CBaldurChitin.cNetwork',0x218},
         {'CNetwork.m_bConnectionEstablished',0xB1},{'CNetwork.m_bIsHost',0xB2},

@@ -449,9 +449,9 @@ def _compile(manifest: dict, world: dict, index: dict, items: dict,
                      f"Selected source differs from the scan: {identity}")
         record = source["record"]
         item = items[source["item"]]
-        # The reward keeps the source's flags (identified, unstealable, stolen
-        # and bits another mod set). An undroppable one (8) would never leave
-        # a creature target.
+        # Export the original flags for source matching. At delivery only
+        # identification depends on the destination. An undroppable item
+        # (8) would never leave a creature target.
         flags = record["flags"]
         _require(re.fullmatch(r"[a-z0-9#_!$%&+=~-]{1,8}", source["item"]) is not None and
                  record["expiration"] == 0 and type(flags) is int and 0 <= flags <= 0xFFFFFFFF and
