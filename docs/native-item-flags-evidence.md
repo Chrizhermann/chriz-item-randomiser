@@ -1,6 +1,6 @@
 # Loot and merchant identification
 
-## Current behavior (unreleased)
+## Current behavior (1.1.3)
 
 The source record stays intact for assignment, suppression and receipts.
 At delivery only bit 0 changes. Loot starts unknown, including quest,
