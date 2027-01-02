@@ -1,6 +1,22 @@
 # Loot and merchant identification
 
-## Current behavior (1.1.3)
+## New Game on EET (1.1.4)
+
+Two complete EET installations on 2.7.3.0 with EEex 1.3.1 crashed during
+New Game in 1.1.3, with and without Spell Revisions. While loading Eldoth,
+the game processed LEAT04 and C0ARCAS1. The resref/count constructor has
+two earlier branches to the instruction that sets the identified bit. The
+old hook replaced that destination along with the conditional jump before
+it. Both crash dumps stopped inside the replacement jump.
+
+All three constructors now replay only the five-byte lore comparison.
+The original conditional jump and direct identification entry stay intact.
+Only a zero-lore, unidentified member of the current pool takes the
+nonzero-lore path instead. The merchant and bag paths are unchanged.
+The regression test exercises both entries and normal lore values in
+addition to unknown and identified pool items.
+
+## Current behavior (1.1.4)
 
 The source record stays intact for assignment, suppression and receipts.
 At delivery only bit 0 changes. Loot starts unknown, including quest,

@@ -46,7 +46,7 @@ extends it to other games. Existing identified items stay identified.
 
 ### Simple Install & Configurator Quick Start
 
-1. Download `cir-v1.1.3-windows.zip` (or the latest `cir-v<version>-windows.zip`) from
+1. Download `cir-v1.1.4-windows.zip` (or the latest `cir-v<version>-windows.zip`) from
    **[Latest Release](https://github.com/Chrizhermann/chriz-item-randomiser/releases/latest)**
    (do not use GitHub's `Code -> Download ZIP` source archive; Item Randomiser `8.x` stays on the
    `item-randomiser-8.x` branch, and for the mod-only archive `cir-v<version>.zip` supply WeiDU as
