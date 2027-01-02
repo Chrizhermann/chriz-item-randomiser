@@ -39,6 +39,12 @@ function EEex_Malloc(n) local p=nextptr; nextptr=p+n;return p end
 function EEex_Free(a) end
 function EEex_DisableCodeProtection() assert(not writable); writable=true end
 function EEex_EnableCodeProtection() assert(writable); writable=false end
+function EEex_HookAfterRestore(a,delay,size,resume,body)
+    assert(writable and delay==0 and size==5 and resume==5)
+    hooks[a]={size,body[1]}
+    for i=0,4 do memory[a+i]=144 end
+    if failure==a then error("interrupted installation") end
+end
 function EEex_HookConditionalJump(a,n,fail,success)
     assert(writable)
     hooks[a]={n,fail[1],success[1]}
@@ -81,16 +87,24 @@ def address(key):
     return IMAGE + engine_sites.SITES_266[key][0]
 
 
-def execute(g, key, name, flags, bag=False, recorded=0):
+def execute(g, key, name, flags, bag=False, recorded=0, *, lore=0, direct=False):
     hook = g.hooks[address(key)]
     if key == "id_store":
         assert hook[1] == 0
         asm = hook[3 if bag else 2]
     else:
-        assert hook[1] == 4
-        # EEex replays the four bytes after JNE only on the fall-through path.
-        asm = hook[2] + "\n or dword ptr [rbx+0x24], 1\njmp_success:\nnop"
+        # Model the original OR entry as well as the ordinary lore path.
+        assert hook[1] == 5
+        site = address(key)
+        tail = bytes(g.memory[site + i] for i in range(5, 11))
+        assert tail == bytes.fromhex("7504834b2401")
+        asm = "cmp word ptr [rcx+0x42], 0\n" + hook[2] + "\nnop"
     code, _ = Ks(KS_ARCH_X86, KS_MODE_64).asm(asm, CODE)
+    start = CODE
+    if key != "id_store":
+        if direct:
+            start += len(code) + 2
+        code.extend(tail)
     machine = Uc(UC_ARCH_X86, UC_MODE_64)
     for p in (CODE, STACK, ITEM, ROW, HEAP):
         machine.mem_map(p, 4096)
@@ -99,14 +113,15 @@ def execute(g, key, name, flags, bag=False, recorded=0):
     machine.mem_write(ITEM + 0x10, name.encode("ascii").ljust(8, b"\0"))
     machine.mem_write(ITEM + 0x24, struct.pack("<I", flags))
     machine.mem_write(ROW + 0x10, struct.pack("<I", recorded))
+    machine.mem_write(ROW + 0x42, struct.pack("<H", lore))
     for p in (HEAP, ROW):
         machine.mem_protect(p, 4096, UC_PROT_READ)
-    registers = {reg.UC_X86_REG_RBX: ITEM, reg.UC_X86_REG_RDI: ITEM, reg.UC_X86_REG_RBP: ROW,
+    registers = {reg.UC_X86_REG_RCX: ROW, reg.UC_X86_REG_RBX: ITEM, reg.UC_X86_REG_RDI: ITEM, reg.UC_X86_REG_RBP: ROW,
                  reg.UC_X86_REG_RSP: STACK + 0x800, reg.UC_X86_REG_RAX: 0x123456789,
                  reg.UC_X86_REG_RDX: 0xABCDEF123, reg.UC_X86_REG_EFLAGS: 0xAD7}
     for r, value in registers.items():
         machine.reg_write(r, value)
-    machine.emu_start(CODE, CODE + len(code), count=1000)
+    machine.emu_start(start, CODE + len(code), count=1000)
     assert machine.reg_read(reg.UC_X86_REG_RIP) == CODE + len(code)
     for r, value in registers.items():
         if r != reg.UC_X86_REG_EFLAGS:
@@ -161,6 +176,20 @@ class IdentificationTests(unittest.TestCase):
                     g.id.select(g.id, revision)
                     self.assertEqual(execute(g, key, source, 4), expected)
                     self.assertEqual(execute(g, key, source, 0x3E7), 0x3E7)
+
+    def test_direct_identification_entry_and_nonzero_lore(self):
+        lua = runtime(LuaJIT)
+        lua.execute(REGISTER)
+        g = lua.globals()
+        for key in ("id_copy", "id_record", "id_area"):
+            self.assertEqual(execute(g, key, "C0ARCAS1", 4, direct=True), 5)
+        lua.execute("id:select('one')")
+        for key in ("id_copy", "id_record", "id_area"):
+            with self.subTest(key=key):
+                self.assertEqual(execute(g, key, "scrl2d", 4, direct=True), 5)
+                self.assertEqual(execute(g, key, "other", 4, lore=10), 4)
+                self.assertEqual(execute(g, key, "scrl2d", 4, lore=10), 4)
+                self.assertEqual(execute(g, key, "other", 0x3E7, lore=1), 0x3E7)
 
     def test_merchant_and_bag_have_different_rules(self):
         lua = runtime(LuaJIT)

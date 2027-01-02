@@ -45,9 +45,9 @@ SITES_266 = {
     "art_Ground": (0x1FB544, "e8173b2000"),
     "art_LuaIcon": (0x1FF910, "e84bf71f00"),
     "art_LuaPicture": (0x1FFD37, "e824f31f00"),
-    "id_copy": (0x1FA4FB, "7504834b2401"),
-    "id_record": (0x1FA722, "7504834b2401"),
-    "id_area": (0x1FA935, "7504834b2401"),
+    "id_copy": (0x1FA4F6, "66837942007504834b2401"),
+    "id_record": (0x1FA71D, "66837942007504834b2401"),
+    "id_area": (0x1FA930, "66837942007504834b2401"),
     "id_store": (0x24FA49, "0f84d0000000"),
     "shop_price_call": (0x2E7C40, "e82b7ff6ff89431c"),
 }

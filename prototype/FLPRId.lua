@@ -52,8 +52,14 @@ end
 -- for an explicitly unknown member. Containers on area reload use the
 -- resref + counts constructor, while CRE records and item copies use their
 -- own constructors. Ordinary player identification remains untouched.
+-- Earlier resource checks branch straight to the OR itself, for example
+-- while the engine reads an EFF through a temporary item during New Game.
+-- Hook only the five-byte lore comparison. Keep both JNE and OR in place.
+-- For an unknown pool member only, clear ZF (bit 6 of the saved flags)
+-- so the original JNE skips identification, just as for nonzero lore.
 local function preserve(active)
     return string.format([[
+        jnz cir_done
         pushfq
         push rax
         push rdx
@@ -73,14 +79,12 @@ local function preserve(active)
         add rax, 8
         jmp cir_find
     cir_unknown:
-        pop rdx
-        pop rax
-        popfq
-        jmp jmp_success
+        and qword ptr [rsp+16], -65
     cir_normal:
         pop rdx
         pop rax
         popfq
+    cir_done:
     ]],active)
 end
 
@@ -112,7 +116,8 @@ function Id.install(api,art)
     for _,key in ipairs(SITES) do
         local address=Site.locate(api,key,'IDENTIFICATION')
         local saved={}
-        for i=0,5 do saved[i+1]=api.EEex_ReadU8(address+i) end
+        local size=key=='id_store' and 6 or 5
+        for i=0,size-1 do saved[i+1]=api.EEex_ReadU8(address+i) end
         sites[key]={address=address,saved=saved}
     end
     for _,h in ipairs(display) do
@@ -126,7 +131,7 @@ function Id.install(api,art)
     api.EEex_DisableCodeProtection()
     local ok,err=pcall(function()
         for _,key in ipairs({'id_copy','id_record','id_area'}) do
-            api.EEex_HookConditionalJump(sites[key].address,4,{preserve(active)},{})
+            api.EEex_HookAfterRestore(sites[key].address,0,5,5,{preserve(active)})
         end
         api.EEex_HookConditionalJump(sites.id_store.address,0,{store(active,false)},{store(active,true)})
     end)
